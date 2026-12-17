@@ -4,6 +4,8 @@ from django.http import HttpResponse
 from datetime import datetime
 from import_export.admin import ImportExportModelAdmin
 from django.contrib import admin
+from django import forms
+from django.db import models
 from django.utils.html import format_html
 from django.urls import reverse
 from django.shortcuts import redirect
@@ -47,17 +49,19 @@ def export_pending_po_stock(modeladmin, request, queryset):
     ]
     ws.append(headers)
 
+    running_balance = 0.0
     for idx, po in enumerate(queryset.order_by('date', 'id'), start=1):
-        row_num = idx + 2
         unit_str = f"{po.customer.name} ({po.party_unit.unit_name})" if po.party_unit else po.customer.name
 
         if po.po_type == 'jobwork':
             item_label = po.jobwork_item_type or po.jobwork_description or '-'
-            first_receipt = po.receipts.first()
-            ref_date = first_receipt.receipt_date if first_receipt else po.date
         else:
             item_label = ", ".join(po.po_items.values_list('description', flat=True)) or '-'
-            ref_date = po.date
+
+        op_balance = float(po.total_received_or_ordered)
+        dispatch_qty = float(po.total_dispatched_qty)
+        closing_stock = op_balance - dispatch_qty
+        running_balance += closing_stock
 
         # Build "220/CH220 (07/12/26)" style reference string
         refs = []
@@ -75,13 +79,13 @@ def export_pending_po_stock(modeladmin, request, queryset):
             po.get_po_type_display(),
             item_label,
             po.uom,
-            float(po.total_received_or_ordered),
+            op_balance,
             po.po_number,
-            ref_date.strftime('%d-%b-%y') if ref_date else '',
-            float(po.total_dispatched_qty),
-            f"=F{row_num}-I{row_num}",
+            po.date.strftime('%d-%b-%y') if po.date else '',
+            dispatch_qty,
+            closing_stock,
             ref_str,
-            f"=SUM($J$3:$J{row_num})",
+            running_balance,
         ])
 
     response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -92,10 +96,10 @@ def export_pending_po_stock(modeladmin, request, queryset):
 export_pending_po_stock.short_description = "Export Pending PO Stock (Excel)"
 
 
-class JobworkReceiptInline(admin.TabularInline):
+class JobworkReceiptInline(admin.StackedInline):
     model = JobworkReceipt
     extra = 1
-    fields = ('receipt_date', 'incoming_challan_number', 'work_order_number', 'received_qty', 'remarks')
+    fields = ('incoming_challan_number', 'work_order_number', 'received_qty', 'remarks')
 
 
 class POItemInline(admin.TabularInline):
@@ -365,6 +369,9 @@ class ChallanItemInline(admin.TabularInline):
     model = ChallanItem
     extra = 1
     fields = ('item_type', 'product', 'description', 'quantity', 'remarks')
+    formfield_overrides = {
+        models.TextField: {'widget': forms.Textarea(attrs={'rows': 2, 'cols': 35})},
+    }
 
 @admin.register(DeliveryChallan)
 class DeliveryChallanAdmin(ImportExportModelAdmin):
@@ -375,6 +382,22 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
     list_filter = ('financial_year', 'date', 'customer')
     search_fields = ('challan_number', 'po_number', 'customer__name', 'vehicle_number')
     inlines = [ChallanItemInline]
+    formfield_overrides = {
+        models.TextField: {'widget': forms.Textarea(attrs={'rows': 2, 'cols': 50})},
+    }
+
+    fieldsets = [
+        ('Actions', {
+            'fields': ('print_in_form',)
+        }),
+        ('Challan Details', {
+            'fields': (
+                'challan_number', 'date', 'purchase_order',
+                'customer', 'party_unit', 'po_number',
+                'vehicle_number', 'job_work_nature'
+            )
+        }),
+    ]
     readonly_fields = ('print_in_form',)
     class Media:
         js = ('admin/js/challan_po_autofill.js',)
