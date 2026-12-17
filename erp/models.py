@@ -1,10 +1,20 @@
-from django.core.exceptions import ValidationError
+from decimal import Decimal
 from django.db import models
-from django.db.models import UniqueConstraint
+from django.db.models import UniqueConstraint, Sum
+from django.core.exceptions import ValidationError
 import datetime
 from django.utils import timezone
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
+
+
+def get_indian_financial_year(date_obj):
+    if not date_obj:
+        return ""
+    if date_obj.month >= 4:
+        return f"{date_obj.year}-{date_obj.year + 1}"
+    return f"{date_obj.year - 1}-{date_obj.year}"
+
 
 # --- CORE MODELS ---
 
@@ -43,6 +53,143 @@ class Product(models.Model):
     def __str__(self):
         return f"{self.name} | Stock: {self.current_stock} {self.unit}"
 
+class PartyUnit(models.Model):
+    party = models.ForeignKey(Party, on_delete=models.CASCADE, related_name='units')
+    unit_name = models.CharField(max_length=100, help_text="e.g., Unit 7, Unit 4, UH10")
+    address = models.TextField()
+    state = models.CharField(
+        max_length=50,
+        choices=Party.STATE_CHOICES,
+        blank=True,
+        help_text="Leave blank to use main Party state"
+    )
+
+    class Meta:
+        unique_together = ('party', 'unit_name')
+        verbose_name = "Party Unit / Branch"
+        verbose_name_plural = "Party Units / Branches"
+
+    @property
+    def effective_state(self):
+        return self.state or self.party.state
+
+    def __str__(self):
+        return f"{self.party.name} - {self.unit_name}"
+
+
+# --- PURCHASE ORDER & JOBWORK STOCK MODELS ---
+
+class PurchaseOrder(models.Model):
+    PO_TYPES = [
+        ('jobwork', 'Jobwork'),
+        ('sale', 'Sale'),
+    ]
+
+    po_number = models.CharField(max_length=50, unique=True, verbose_name="PO No.")
+    po_type = models.CharField(max_length=10, choices=PO_TYPES, default='jobwork', verbose_name="PO Type")
+    date = models.DateField(default=timezone.now, verbose_name="PO Date")
+    customer = models.ForeignKey(Party, on_delete=models.CASCADE, related_name='purchase_orders')
+    party_unit = models.ForeignKey(PartyUnit, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Customer Unit")
+
+    # Jobwork billing details stored directly on the PO
+    jobwork_item_type = models.CharField(
+        max_length=150, blank=True, verbose_name="Incoming Material / Item Type",
+        help_text="e.g., Bag Scrap Without Liner_N, PP Sheet_N"
+    )
+    jobwork_description = models.CharField(
+        max_length=255, blank=True, verbose_name="Jobwork Invoice Description",
+        help_text="e.g., REPROCESS GRANULES (LAM) (Jobwork)"
+    )
+    jobwork_sac_code = models.CharField(max_length=15, blank=True, default='998852', verbose_name="SAC Code")
+    jobwork_rate = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name="Jobwork Rate")
+    jobwork_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=18.00, verbose_name="Jobwork GST %")
+    uom = models.CharField(max_length=10, default='KGS', verbose_name="UOM")
+
+    remarks = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['date', 'id']
+
+    @property
+    def total_received_or_ordered(self):
+        if self.po_type == 'jobwork':
+            return self.receipts.aggregate(total=Sum('received_qty'))['total'] or Decimal('0.00')
+        return self.po_items.aggregate(total=Sum('ordered_qty'))['total'] or Decimal('0.00')
+
+    @property
+    def total_dispatched_qty(self):
+        # Includes Processed/Sale Qty + Waste + Process Loss from all linked challans
+        return ChallanItem.objects.filter(
+            challan__purchase_order=self
+        ).aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
+
+    @property
+    def pending_qty(self):
+        return self.total_received_or_ordered - self.total_dispatched_qty
+
+    def __str__(self):
+        unit_label = f" ({self.party_unit.unit_name})" if self.party_unit else ""
+        return f"PO {self.po_number} | {self.customer.name}{unit_label} [{self.get_po_type_display()}]"
+
+
+class JobworkReceipt(models.Model):
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, related_name='receipts')
+    receipt_date = models.DateField(default=timezone.now, verbose_name="Challan / Receipt Date")
+    incoming_challan_number = models.CharField(max_length=50, blank=True, verbose_name="Customer Challan No.")
+    work_order_number = models.CharField(max_length=50, blank=True, verbose_name="Work Order No.")
+    item_type = models.CharField(max_length=150, blank=True, verbose_name="Item Type", help_text="Leave blank to use PO Item Type")
+    received_qty = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Received Qty (Op. Balance)")
+    uom = models.CharField(max_length=10, default='KGS')
+    remarks = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        ordering = ['receipt_date', 'id']
+
+    def save(self, *args, **kwargs):
+        if not self.item_type and self.purchase_order.jobwork_item_type:
+            self.item_type = self.purchase_order.jobwork_item_type
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"PO {self.purchase_order.po_number} | {self.receipt_date} | {self.received_qty} {self.uom}"
+
+
+class POItem(models.Model):
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, related_name='po_items')
+    product = models.ForeignKey(Product, on_delete=models.CASCADE)
+    description = models.CharField(max_length=255, blank=True, help_text="Optional custom description")
+    hsn_code = models.CharField(max_length=15, blank=True, verbose_name="HSN/SAC")
+    ordered_qty = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Ordered Qty")
+    unit = models.CharField(max_length=10, blank=True)
+    rate = models.DecimalField(max_digits=10, decimal_places=2)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name="GST %")
+
+    def save(self, *args, **kwargs):
+        if not self.description:
+            self.description = self.product.name
+        if not self.hsn_code:
+            self.hsn_code = self.product.hsn_code
+        if not self.unit:
+            self.unit = self.product.unit
+        if self.gst_rate is None:
+            self.gst_rate = self.product.gst_rate
+        super().save(*args, **kwargs)
+
+    @property
+    def dispatched_qty(self):
+        return ChallanItem.objects.filter(
+            challan__purchase_order=self.purchase_order,
+            product=self.product,
+            item_type='billable'
+        ).aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
+
+    @property
+    def pending_qty(self):
+        return self.ordered_qty - self.dispatched_qty
+
+    def __str__(self):
+        return f"{self.product.name} ({self.ordered_qty} {self.unit} @ {self.rate})"
 
 # --- INVOICE MODELS ---
 
@@ -51,6 +198,26 @@ class Invoice(models.Model):
     date = models.DateField(default=timezone.now)
     financial_year = models.CharField(max_length=9, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    customer = models.ForeignKey(Party, on_delete=models.CASCADE)
+    party_unit = models.ForeignKey(PartyUnit, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Customer Unit")
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices', verbose_name="Linked PO")
+    delivery_challan = models.ForeignKey('DeliveryChallan', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices', verbose_name="Linked Challan")
+
+    po_number = models.CharField(max_length=50, blank=True, verbose_name="PO Number")
+    vehicle_number = models.CharField(max_length=20, blank=True, verbose_name="Vehicle Number")
+
+    # --- SHIPPING FIELDS ---
+    shipping_name = models.CharField(max_length=100, blank=True, verbose_name="Ship To Name")
+    shipping_address = models.TextField(blank=True, verbose_name="Ship To Address")
+    shipping_state = models.CharField(max_length=50, choices=Party.STATE_CHOICES, blank=True, verbose_name="Ship To State")
+    shipping_gstin = models.CharField(max_length=15, blank=True, verbose_name="Ship To GSTIN")
+
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    sgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    igst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     class Meta:
         constraints = [
@@ -61,60 +228,38 @@ class Invoice(models.Model):
         ]
 
     def clean(self):
-        # Temporarily calculate financial year to check for duplicates
-        temp_fy = ""
-        if self.date:
-            year = self.date.year
-            month = self.date.month
-            if month >= 4:
-                temp_fy = f"{year}-{year + 1}"
-            else:
-                temp_fy = f"{year - 1}-{year}"
-        
-        # Check if an invoice with this number AND financial year already exists
-        # Exclude the current instance (self.pk) if we are editing an existing invoice
-        if Invoice.objects.filter(invoice_number=self.invoice_number, financial_year=temp_fy).exclude(pk=self.pk).exists():
-            raise ValidationError(f"Invoice number '{self.invoice_number}' already exists in financial year {temp_fy}.")
+        temp_fy = get_indian_financial_year(self.date)
+        if Invoice.objects.filter(
+            invoice_number=self.invoice_number,
+            financial_year=temp_fy
+        ).exclude(pk=self.pk).exists():
+            raise ValidationError(
+                f"Invoice number '{self.invoice_number}' already exists in financial year {temp_fy}."
+            )
 
     def save(self, *args, **kwargs):
-        if self.date:
-            year = self.date.year
-            month = self.date.month
-            # April to December falls in current_year-next_year
-            if month >= 4:
-                self.financial_year = f"{year}-{year + 1}"
-            # January to March falls in previous_year-current_year
-            else:
-                self.financial_year = f"{year - 1}-{year}"
+        self.financial_year = get_indian_financial_year(self.date)
+        if self.purchase_order and not self.po_number:
+            self.po_number = self.purchase_order.po_number
+        if self.party_unit and not self.shipping_address:
+            self.shipping_name = f"{self.customer.name} ({self.party_unit.unit_name})"
+            self.shipping_address = self.party_unit.address
+            self.shipping_state = self.party_unit.effective_state
+            self.shipping_gstin = self.customer.gstin
         super().save(*args, **kwargs)
-    
-    # UPDATE: Removed 'limit_choices_to'. Now shows ALL parties (Customer, Vendor, Both).
-    customer = models.ForeignKey(Party, on_delete=models.CASCADE)
-    
-    po_number = models.CharField(max_length=50, blank=True, verbose_name="PO Number")
-    vehicle_number = models.CharField(max_length=20, blank=True, verbose_name="Vehicle Number")
-    # ... previous fields ...
-    vehicle_number = models.CharField(max_length=20, blank=True, verbose_name="Vehicle Number")
-    
-    # --- NEW SHIPPING FIELDS ---
-    shipping_name = models.CharField(max_length=100, blank=True, verbose_name="Ship To Name")
-    shipping_address = models.TextField(blank=True, verbose_name="Ship To Address")
-    shipping_state = models.CharField(max_length=50, choices=Party.STATE_CHOICES, blank=True, verbose_name="Ship To State")
-    shipping_gstin = models.CharField(max_length=15, blank=True, verbose_name="Ship To GSTIN")
-    
-    # ... total_amount ...
-    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    cgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    sgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    igst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     def __str__(self):
         return f"{self.invoice_number} - {self.customer.name}"
 
+
 class InvoiceItem(models.Model):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='items')
-    product = models.ForeignKey(Product, on_delete=models.CASCADE)
+    product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True)
+    description = models.CharField(max_length=255, blank=True, verbose_name="Description")
+    hsn_sac = models.CharField(max_length=15, blank=True, verbose_name="HSN/SAC")
+    unit = models.CharField(max_length=10, blank=True, default='KGS')
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name="GST %")
+
     quantity = models.DecimalField(max_digits=10, decimal_places=2)
     rate = models.DecimalField(max_digits=10, decimal_places=2)
     amount = models.DecimalField(max_digits=12, decimal_places=2, editable=False)
@@ -123,11 +268,22 @@ class InvoiceItem(models.Model):
     igst = models.DecimalField(max_digits=10, decimal_places=2, default=0, editable=False)
 
     def save(self, *args, **kwargs):
+        if self.product:
+            if not self.description:
+                self.description = self.product.name
+            if not self.hsn_sac:
+                self.hsn_sac = self.product.hsn_code
+            if not self.unit:
+                self.unit = self.product.unit
+            if self.gst_rate is None:
+                self.gst_rate = self.product.gst_rate
+
+        if self.gst_rate is None:
+            self.gst_rate = Decimal('18.00')
+
         self.amount = self.quantity * self.rate
-        gst_percent = self.product.gst_rate
-        tax_amount = (self.amount * gst_percent) / 100
-        
-        # Calculate Tax based on State
+        tax_amount = (self.amount * self.gst_rate) / Decimal('100')
+
         if self.invoice.customer.state == 'Gujarat':
             self.cgst = tax_amount / 2
             self.sgst = tax_amount / 2
@@ -136,7 +292,7 @@ class InvoiceItem(models.Model):
             self.cgst = 0
             self.sgst = 0
             self.igst = tax_amount
-            
+
         super().save(*args, **kwargs)
 
 # --- FACTORY / PRODUCTION MODELS ---
@@ -183,19 +339,68 @@ def restore_rm_stock(sender, instance, **kwargs):
     instance.raw_material.save()
 
 # --- NEW MODELS ---
+
 class DeliveryChallan(models.Model):
-    challan_number = models.CharField(max_length=20, unique=True)
+    challan_number = models.CharField(max_length=20)
     date = models.DateField(default=timezone.now)
+    financial_year = models.CharField(max_length=9, blank=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
     customer = models.ForeignKey(Party, on_delete=models.CASCADE)
+    party_unit = models.ForeignKey(PartyUnit, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Customer Unit")
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.SET_NULL, null=True, blank=True, related_name='challans', verbose_name="Linked PO")
+
     po_number = models.CharField(max_length=50, blank=True, verbose_name="Order No / PO")
     vehicle_number = models.CharField(max_length=20, blank=True)
     job_work_nature = models.TextField(blank=True, verbose_name="Nature of Processing")
 
+    class Meta:
+        constraints = [
+            UniqueConstraint(
+                fields=['challan_number', 'financial_year'],
+                name='unique_challan_per_fy'
+            )
+        ]
+
+    def clean(self):
+        temp_fy = get_indian_financial_year(self.date)
+        if DeliveryChallan.objects.filter(
+            challan_number=self.challan_number,
+            financial_year=temp_fy
+        ).exclude(pk=self.pk).exists():
+            raise ValidationError(
+                f"Challan number '{self.challan_number}' already exists in financial year {temp_fy}."
+            )
+
+    def save(self, *args, **kwargs):
+        self.financial_year = get_indian_financial_year(self.date)
+        if self.purchase_order:
+            if not self.po_number:
+                self.po_number = self.purchase_order.po_number
+            if not self.party_unit and self.purchase_order.party_unit:
+                self.party_unit = self.purchase_order.party_unit
+        super().save(*args, **kwargs)
+
+    @property
+    def total_qty(self):
+        return self.items.aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
+
+    @property
+    def billable_qty(self):
+        return self.items.filter(item_type='billable').aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
+
     def __str__(self):
-        return f"DC-{self.challan_number}"
+        return f"DC-{self.challan_number} ({self.financial_year})"
+
 
 class ChallanItem(models.Model):
+    ITEM_TYPES = [
+        ('billable', 'Processed / Sale Goods (Billable)'),
+        ('deduction', 'Waste / Process Loss (Non-Billable)'),
+    ]
+
     challan = models.ForeignKey(DeliveryChallan, on_delete=models.CASCADE, related_name='items')
+    item_type = models.CharField(max_length=15, choices=ITEM_TYPES, default='billable', verbose_name="Row Type")
     product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True)
     description = models.TextField(verbose_name="Particulars")
     quantity = models.DecimalField(max_digits=10, decimal_places=2)
