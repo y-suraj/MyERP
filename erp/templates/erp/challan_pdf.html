@@ -212,13 +212,21 @@
                 <tr>
                     <td class="col-sr" style="padding-top: 8px;">{{ forloop.counter }}</td>
                     <td class="col-desc" style="padding: 8px 6px 4px 6px; font-size: 12px;">
-                        {{ item.description|linebreaksbr }}
-                        {% if challan.po_number and challan.po_number not in item.description %}
-                        <br>(PO.NO.{{ challan.po_number }})
+                        {% if item.product %}
+                        <div><strong>{{ item.product.name }}</strong></div>
+                        {% elif challan.purchase_order %}
+                        <div><strong>{{ challan.purchase_order.jobwork_description }}</strong></div>
+                        {% endif %}
+                        {% if item.description %}
+                        <div>{{ item.description|linebreaksbr }}</div>
+                        {% endif %}
+                        {% if challan.po_number %}
+                        <div>(PO.NO.{{ challan.po_number }})</div>
                         {% endif %}
                     </td>
-                    <td class="col-qty" style="padding-top: 8px; font-size: 11.5px;">{{ item.quantity|floatformat:"-2"
-                        }}</td>
+                    <td class="col-qty" style="padding-top: 8px; font-size: 11.5px;">
+                        {{ item.quantity|floatformat:"-2" }}
+                    </td>
                     <td class="col-rem" style="padding-top: 8px;">{{ item.remarks }}</td>
                 </tr>
                 {% endfor %}

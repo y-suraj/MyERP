@@ -360,20 +360,21 @@ def po_details_api(request, po_id):
     product_id = ''
     product_name = ''
 
-    if po.po_type == 'jobwork' and po.jobwork_description:
-        desc = po.jobwork_description.strip()[:100]
-        prod = Product.objects.filter(name__iexact=desc).first()
-        if not prod:
-            uom_upper = (po.uom or 'KGS').upper()
-            unit_val = 'KGS' if uom_upper in ('KG', 'KGS') else (uom_upper if uom_upper in ('NOS', 'MTR') else 'KGS')
-            prod = Product.objects.create(
-                name=desc,
-                unit=unit_val,
-                gst_rate=po.jobwork_gst_rate or 18,
-                hsn_code=(po.jobwork_sac_code or '998852')[:10],
-            )
-        product_id = prod.id
-        product_name = prod.name
+    if po.po_type == 'jobwork':
+        desc = (po.jobwork_description or po.jobwork_item_type or '').strip()[:100]
+        if desc:
+            prod = Product.objects.filter(name__iexact=desc).first()
+            if not prod:
+                uom_upper = (po.uom or 'KGS').upper()
+                unit_val = 'KGS' if uom_upper in ('KG', 'KGS') else (uom_upper if uom_upper in ('NOS', 'MTR') else 'KGS')
+                prod = Product.objects.create(
+                    name=desc,
+                    unit=unit_val,
+                    gst_rate=po.jobwork_gst_rate or 18,
+                    hsn_code=(po.jobwork_sac_code or '998852')[:10],
+                )
+            product_id = prod.id
+            product_name = prod.name
     elif po.po_type == 'sale':
         first_item = po.po_items.first()
         if first_item:

@@ -8,4 +8,5 @@ urlpatterns = [
     path('challan/<int:challan_id>/pdf/', views.generate_challan_pdf, name='challan_pdf'),
     path('challan/<int:challan_id>/pdf/', views.generate_challan_pdf, name='challan_pdf'),
     path('challan/<int:challan_id>/create-invoice/', views.create_invoice_from_challan, name='create_invoice_from_challan'),
+    path('api/po/<int:po_id>/', views.po_details_api, name='po_details_api'),
 ]
