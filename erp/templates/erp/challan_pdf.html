@@ -10,7 +10,7 @@
         }
 
         body {
-            font-family: Helvetica, sans-serif;
+            font-family: Times-Roman, Georgia, serif;
             font-size: 11px;
             color: #000;
         }
@@ -64,10 +64,17 @@
             margin-top: 5px;
         }
 
+        .title-company {
+            font-size: 24px;
+            font-weight: bold;
+            color: #000;
+            margin: 2px 0;
+        }
+
         .title-sub {
             font-size: 14px;
-            text-decoration: underline;
-            font-weight: bold;
+            font-weight: normal;
+            letter-spacing: 0.5px;
         }
 
         /* --- CHECKBOXES --- */
@@ -92,14 +99,13 @@
         }
 
         .col-qty {
-            width: 15%;
+            width: 17%;
             text-align: center;
             border-right: 1px solid #000;
-            font-weight: bold;
         }
 
         .col-rem {
-            width: 20%;
+            width: 18%;
             text-align: center;
         }
     </style>
@@ -109,51 +115,55 @@
 
     <div class="main-box">
 
+        <!-- FULL-WIDTH COMPANY HEADER (Matches Excel CH 223) -->
         <table style="width: 100%;">
             <tr>
-                <td width="80%" class="center b-bottom">
+                <td class="center b-bottom" style="padding: 8px 6px;">
                     <div class="title-sub">DELIVERY CHALLAN</div>
-                    <div class="title-green">SURAJ INDUSTRIES</div>
-                    <div style="font-size: 10px; line-height: 1.3;">
+                    <div class="title-company">SURAJ INDUSTRIES</div>
+                    <div style="font-size: 10.5px; line-height: 1.35;">
                         Survey No. 292/1, Baroda Halol Road, Anandpura, Baska,<br>
                         Ta. Halol, Dist. Panchmahal - 389 350.<br>
-                        <strong>GSTIN:</strong> 24AAOPY2351G1ZH <br>
-                        <strong>Company's PAN:</strong> AAOPY2351G<br>
-                        <strong>Email:</strong> surajindustries234@gmail.com
-                    </div>
-                </td>
-
-                <td width="20%" class="b-bottom b-left">
-                    <div style="font-size: 9px; padding-top: 5px; padding-left: 5px;">
-                        <span class="sq"></span> Original Copy<br>
-                        <span class="sq"></span> Duplicate Copy
+                        <strong>GSTIN No.: 24AAOPY2351G1ZH</strong><br>
+                        <strong>Company's PAN: AAOPY2351G</strong><br>
+                        <strong>E-mail: surajindustries234@gmail.com</strong>
                     </div>
                 </td>
             </tr>
         </table>
 
+        <!-- BILL TO & CHALLAN METADATA -->
         <table style="width: 100%;">
             <tr>
-                <td width="60%" class="b-bottom b-right">
+                <td width="60%" class="b-bottom b-right" style="padding: 6px;">
                     <div style="font-size: 9px; font-weight: bold;">Bill to</div>
-                    <div style="font-size: 12px; font-weight: bold; margin-bottom: 5px;">
+                    <div style="font-size: 12px; font-weight: bold; margin: 2px 0 4px 0;">
                         {{ challan.customer.name|upper }}
                     </div>
-                    <div style="font-size: 10px;">
+                    <div style="font-size: 10px; font-weight: bold; line-height: 1.3;">
+                        Address:
+                        {% if challan.party_unit %}
+                        {{ challan.party_unit.unit_name }} - {{ challan.party_unit.address|linebreaksbr }}
+                        {% else %}
                         {{ challan.customer.address|linebreaksbr }}
+                        {% endif %}
                     </div>
                     <br>
-                    <div style="font-size: 10px;">
-                        <strong>GSTIN No.:</strong> {{ challan.customer.gstin }}
+                    <div style="font-size: 10.5px; font-weight: bold;">
+                        GSTIN No.: {{ challan.customer.gstin }}
                     </div>
                 </td>
 
                 <td width="40%" style="padding: 0; vertical-align: top;">
                     <table style="width: 100%;">
                         <tr>
-                            <td class="center b-bottom">
-                                <span style="font-size: 9px; font-weight: bold;">Dated</span><br>
-                                <span style="font-size: 11px;">{{ challan.date|date:"d-M-Y" }}</span>
+                            <td class="center b-bottom" style="font-size: 9.5px; font-weight: bold; padding: 5px;">
+                                Dated
+                            </td>
+                        </tr>
+                        <tr>
+                            <td class="center b-bottom" style="font-size: 10.5px; padding: 6px;">
+                                {{ challan.date|date:"d-M-Y" }}
                             </td>
                         </tr>
                         <tr>
@@ -161,20 +171,22 @@
                                 <table style="width: 100%;">
                                     <tr>
                                         <td width="50%" class="center b-right b-bottom"
-                                            style="font-size: 9px; font-weight: bold;">
+                                            style="font-size: 10px; font-weight: bold; padding: 5px;">
                                             CHALLAN No.
                                         </td>
                                         <td width="50%" class="center b-bottom"
-                                            style="font-size: 9px; font-weight: bold;">
+                                            style="font-size: 10px; font-weight: bold; padding: 5px;">
                                             Order No.
                                         </td>
                                     </tr>
                                     <tr>
-                                        <td width="50%" class="center b-right b-bottom" style="font-size: 12px;">
-                                            <br>{{ challan.challan_number }}<br><br>
+                                        <td width="50%" class="center b-right b-bottom"
+                                            style="font-size: 11px; padding: 10px 4px;">
+                                            {{ challan.challan_number }}
                                         </td>
-                                        <td width="50%" class="center b-bottom" style="font-size: 12px;">
-                                            <br>{{ challan.po_number }}<br><br>
+                                        <td width="50%" class="center b-bottom"
+                                            style="font-size: 11px; padding: 10px 4px;">
+                                            {{ challan.po_number }}
                                         </td>
                                     </tr>
                                 </table>
@@ -185,6 +197,7 @@
             </tr>
         </table>
 
+        <!-- PARTICULARS TABLE -->
         <table style="width: 100%;">
             <thead>
                 <tr>
@@ -195,32 +208,44 @@
                 </tr>
             </thead>
             <tbody>
-                {% for item in challan.items.all %}
+                {% for item in billable_items %}
                 <tr>
-                    <td class="col-sr">{{ forloop.counter }}</td>
-                    <td class="col-desc" style="padding-left: 5px;">
-                        <span style="font-size: 12px;">{{ item.description|linebreaksbr }}</span>
-                        {% if item.product %}
-                        <br><span style="font-size: 10px; color: #555;">({{ item.product.name }})</span>
+                    <td class="col-sr" style="padding-top: 8px;">{{ forloop.counter }}</td>
+                    <td class="col-desc" style="padding: 8px 6px 4px 6px; font-size: 12px;">
+                        {{ item.description|linebreaksbr }}
+                        {% if challan.po_number and challan.po_number not in item.description %}
+                        <br>(PO.NO.{{ challan.po_number }})
                         {% endif %}
                     </td>
-                    <td class="col-qty">{{ item.quantity }}</td>
-                    <td class="col-rem">{{ item.remarks }}</td>
+                    <td class="col-qty" style="padding-top: 8px; font-size: 11.5px;">{{ item.quantity|floatformat:"-2"
+                        }}</td>
+                    <td class="col-rem" style="padding-top: 8px;">{{ item.remarks }}</td>
                 </tr>
                 {% endfor %}
 
+                {% for item in deduction_items %}
                 <tr>
                     <td class="col-sr"></td>
-                    <td class="col-desc" style="padding-left: 5px;">
-                        <br><br>
-                        {% if challan.job_work_nature %}
-                        <strong>Nature of Processing:</strong>
-                        <br>
-                        {{ challan.job_work_nature }}
-                        {% endif %}
+                    <td class="col-desc" style="padding: 4px 6px; font-size: 12px;">
+                        {{ item.description|linebreaksbr }}
+                    </td>
+                    <td class="col-qty" style="padding: 4px; font-size: 11.5px;">{{ item.quantity|floatformat:"-2" }}
+                    </td>
+                    <td class="col-rem" style="padding: 4px;">{{ item.remarks }}</td>
+                </tr>
+                {% endfor %}
 
-                        <br><br><br><br><br><br><br><br><br><br><br><br>
-                        <br><br><br><br><br><br><br><br><br><br>
+                <!-- SPACER + VEHICLE NO. (Safe for xhtml2pdf) -->
+                <tr>
+                    <td class="col-sr"></td>
+                    <td class="col-desc" style="padding: 6px;">
+                        {% if challan.job_work_nature %}
+                        <br><strong>Nature of Processing:</strong> {{ challan.job_work_nature }}
+                        {% endif %}
+                        <br><br><br><br><br><br><br><br><br><br><br><br><br><br><br>
+                        {% if challan.vehicle_number %}
+                        <strong style="font-size: 11px;">Vehicle No. : {{ challan.vehicle_number|upper }}</strong>
+                        {% endif %}
                     </td>
                     <td class="col-qty"></td>
                     <td class="col-rem"></td>
@@ -228,34 +253,51 @@
             </tbody>
         </table>
 
+        <!-- TOTAL ROW -->
         <table style="width: 100%; border-top: 1px solid #000;">
             <tr>
-                <td width="65%" class="b-right b-bottom" style="vertical-align: middle;">
-                    <strong>Vehicle No. :</strong> {{ challan.vehicle_number }}
-                    <span style="float: right; margin-right: 10px; font-weight: bold;">Total</span>
+                <td width="65%" class="center b-right b-bottom"
+                    style="font-size: 12px; font-weight: bold; padding: 6px;">
+                    Total
                 </td>
-                <td width="15%" class="center b-right b-bottom" style="font-weight: bold; vertical-align: middle;">
-                    {{ challan.items.count }}
+                <td width="17%" class="center b-right b-bottom"
+                    style="font-size: 11.5px; font-weight: bold; padding: 6px;">
+                    {{ challan.total_qty|floatformat:"-2" }}
                 </td>
-                <td width="20%" class="b-bottom"></td>
+                <td width="18%" class="b-bottom"></td>
             </tr>
         </table>
 
+        <!-- FOOTER & DIGITAL SIGNATURE -->
         <table style="width: 100%;">
             <tr>
-                <td width="65%" class="b-right" style="padding: 10px; vertical-align: bottom;">
-                    <br><br>
-                    <div style="font-style: italic; margin-bottom: 30px;">
+                <td width="62%" class="b-right" style="padding: 10px; vertical-align: top;">
+                    <div style="font-style: italic; font-weight: bold; font-size: 10px;">
                         Terms : Our responsibilities ceases after goods leaves our premises.
                     </div>
-                    <strong>Sign of Recipient with Stamp</strong>
+                    <br><br><br><br><br><br>
+                    <div style="font-weight: bold; font-size: 10.5px;">
+                        Sign of Recipient with Stamp
+                    </div>
                 </td>
-                <td width="35%" class="center" style="padding: 10px; vertical-align: bottom;">
-                    <div style="font-weight: bold; color: #2E5A35; margin-bottom: 40px;">
+                <td width="38%" class="center" style="padding: 10px; vertical-align: top;">
+                    <div style="font-weight: bold; font-size: 10.5px; margin-bottom: 10px;">
                         For SURAJ INDUSTRIES
                     </div>
-                    <br><br>
-                    <strong>Authorised Signatory</strong>
+                    <table style="width: 90%; margin: 0 auto; border: 1.5px solid #999;">
+                        <tr>
+                            <td style="padding: 4px; text-align: left; font-family: Helvetica, sans-serif;">
+                                <div style="font-size: 10px; font-weight: bold;">Signature valid</div>
+                                <div style="font-size: 8px; color: #333; line-height: 1.25;">
+                                    Digitally signed by <strong>G.R. Yadav</strong><br>
+                                    Date: {{ challan.created_at|date:"d.m.Y H:i:s" }} +05:30<br>
+                                    Location: Halol
+                                </div>
+                            </td>
+                        </tr>
+                    </table>
+                    <br>
+                    <div style="font-weight: bold; font-size: 9.5px;">Authorised Signatory</div>
                 </td>
             </tr>
         </table>

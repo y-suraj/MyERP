@@ -181,6 +181,8 @@
                 <strong>Invoice No:</strong> {{ invoice.invoice_number }}<br>
                 <strong>Date:</strong> {{ invoice.date|date:"d-M-Y" }}<br>
                 {% if invoice.po_number %}<strong>PO No:</strong> {{ invoice.po_number }}<br>{% endif %}
+                {% if invoice.delivery_challan %}<strong>Challan No:</strong> {{ invoice.delivery_challan.challan_number
+                }} ({{ invoice.delivery_challan.date|date:"d-M-Y" }})<br>{% endif %}
                 {% if invoice.vehicle_number %}<strong>Vehicle:</strong> {{ invoice.vehicle_number|upper }}
                 <br>{% endif %}
             </td>
@@ -230,11 +232,11 @@
             {% for item in invoice.items.all %}
             <tr>
                 <td class="col-center">{{ forloop.counter }}</td>
-                <td>{{ item.product.name }}</td>
-                <td class="col-center">{{ item.product.hsn_code }}</td>
-                <td class="col-center">{{ item.product.gst_rate }}%</td>
-                <td class="col-center">{{ item.quantity }}</td>
-                <td class="col-center">{{ item.product.unit }}</td>
+                <td>{{ item.description|default:item.product.name|linebreaksbr }}</td>
+                <td class="col-center">{{ item.hsn_sac|default:item.product.hsn_code }}</td>
+                <td class="col-center">{{ item.gst_rate|default:item.product.gst_rate }}%</td>
+                <td class="col-center">{{ item.quantity|floatformat:"-2" }}</td>
+                <td class="col-center">{{ item.unit|default:item.product.unit }}</td>
                 <td class="col-center">{{ item.rate|indian_currency }}</td>
                 <td class="col-center">{{ item.amount|indian_currency }}</td>
             </tr>

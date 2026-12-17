@@ -9,7 +9,11 @@ from django.urls import reverse
 from django.shortcuts import redirect
 from django.http import HttpResponseRedirect
 from django.contrib import messages
-from .models import Product, Party, Invoice, InvoiceItem, Production, ProductionInput, DeliveryChallan, ChallanItem, PaymentReceived
+from .models import (
+    Product, Party, PartyUnit, PurchaseOrder, JobworkReceipt, POItem,
+    Invoice, InvoiceItem, Production, ProductionInput,
+    DeliveryChallan, ChallanItem, PaymentReceived
+)
 
 # --- Product & Party Admins ---
 @admin.register(Product)
@@ -17,17 +21,172 @@ class ProductAdmin(ImportExportModelAdmin):
     list_display = ('name', 'current_stock', 'unit', 'gst_rate')
     search_fields = ('name',)
 
+class PartyUnitInline(admin.TabularInline):
+    model = PartyUnit
+    extra = 1
+
 @admin.register(Party)
 class PartyAdmin(ImportExportModelAdmin):
     list_display = ('name', 'party_type', 'gstin', 'phone', 'state')
     search_fields = ('name', 'gstin')
     list_filter = ('party_type', 'state')
+    inlines = [PartyUnitInline]
+
+# --- PURCHASE ORDER & STOCK TRACKING ---
+
+def export_pending_po_stock(modeladmin, request, queryset):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Pending PO Stock"
+
+    ws.append(['PO / Jobwork Stock Details'])
+    headers = [
+        'Sr. No.', 'Customer / Unit', 'PO Type', 'Item Type', 'UOM',
+        'Op. Balance', 'PO No.', 'Challan / PO Date', 'Dispatch Qty',
+        'Closing Stock', 'Bill/Challan no. & Bill date', 'Balance Qty'
+    ]
+    ws.append(headers)
+
+    for idx, po in enumerate(queryset.order_by('date', 'id'), start=1):
+        row_num = idx + 2
+        unit_str = f"{po.customer.name} ({po.party_unit.unit_name})" if po.party_unit else po.customer.name
+
+        if po.po_type == 'jobwork':
+            item_label = po.jobwork_item_type or po.jobwork_description or '-'
+            first_receipt = po.receipts.first()
+            ref_date = first_receipt.receipt_date if first_receipt else po.date
+        else:
+            item_label = ", ".join(po.po_items.values_list('description', flat=True)) or '-'
+            ref_date = po.date
+
+        # Build "220/CH220 (07/12/26)" style reference string
+        refs = []
+        for ch in po.challans.all().order_by('date', 'id'):
+            inv = ch.invoices.first()
+            if inv:
+                refs.append(f"{inv.invoice_number}/CH{ch.challan_number} ({inv.date.strftime('%d/%m/%y')})")
+            else:
+                refs.append(f"CH{ch.challan_number} ({ch.date.strftime('%d/%m/%y')})")
+        ref_str = ", ".join(refs) if refs else "-"
+
+        ws.append([
+            idx,
+            unit_str,
+            po.get_po_type_display(),
+            item_label,
+            po.uom,
+            float(po.total_received_or_ordered),
+            po.po_number,
+            ref_date.strftime('%d-%b-%y') if ref_date else '',
+            float(po.total_dispatched_qty),
+            f"=F{row_num}-I{row_num}",
+            ref_str,
+            f"=SUM($J$3:$J{row_num})",
+        ])
+
+    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename=Pending_PO_Stock_{datetime.now().strftime("%Y-%m-%d")}.xlsx'
+    wb.save(response)
+    return response
+
+export_pending_po_stock.short_description = "Export Pending PO Stock (Excel)"
+
+
+class JobworkReceiptInline(admin.TabularInline):
+    model = JobworkReceipt
+    extra = 1
+    fields = ('receipt_date', 'incoming_challan_number', 'work_order_number', 'received_qty', 'remarks')
+
+
+class POItemInline(admin.TabularInline):
+    model = POItem
+    extra = 1
+    fields = ('product', 'description', 'hsn_code', 'ordered_qty', 'unit', 'rate', 'gst_rate', 'dispatched_qty', 'pending_qty')
+    readonly_fields = ('dispatched_qty', 'pending_qty')
+
+
+@admin.register(PurchaseOrder)
+class PurchaseOrderAdmin(ImportExportModelAdmin):
+    list_display = (
+        'po_number', 'po_type', 'formatted_date', 'customer_unit_display',
+        'item_display', 'received_qty_display', 'dispatched_qty_display',
+        'pending_qty_display', 'refs_display'
+    )
+    list_filter = ('po_type', 'customer', 'party_unit', 'date')
+    search_fields = ('po_number', 'customer__name', 'jobwork_item_type', 'jobwork_description')
+    actions = [export_pending_po_stock]
+    inlines = [JobworkReceiptInline, POItemInline]
+    class Media:
+        js = ('admin/js/po_type_toggle.js',)
+
+    def get_fieldsets(self, request, obj=None):
+        fieldsets = [
+            ('PO Details', {
+                'fields': ('po_number', 'po_type', 'date', 'customer', 'party_unit', 'uom', 'remarks')
+            }),
+            ('Jobwork Billing Details', {
+                'fields': ('jobwork_item_type', 'jobwork_description', 'jobwork_sac_code', 'jobwork_rate', 'jobwork_gst_rate'),
+                'classes': ('jobwork-only-fieldset',),
+            }),
+        ]
+        if obj:
+            fieldsets.append(('Stock Summary', {
+                'fields': ('received_qty_display', 'dispatched_qty_display', 'pending_qty_display')
+            }))
+        return fieldsets
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj:
+            return ('received_qty_display', 'dispatched_qty_display', 'pending_qty_display')
+        return ()
+
+    def formatted_date(self, obj):
+        return format_html('<span style="white-space: nowrap;">{}</span>', obj.date.strftime('%d-%b-%y'))
+    formatted_date.short_description = "Date"
+    formatted_date.admin_order_field = 'date'
+
+    def customer_unit_display(self, obj):
+        if obj.party_unit:
+            return f"{obj.customer.name} ({obj.party_unit.unit_name})"
+        return obj.customer.name
+    customer_unit_display.short_description = "Customer / Unit"
+
+    def item_display(self, obj):
+        if obj.po_type == 'jobwork':
+            return obj.jobwork_item_type or obj.jobwork_description or "-"
+        return ", ".join(obj.po_items.values_list('description', flat=True)) or "-"
+    item_display.short_description = "Item"
+
+    def received_qty_display(self, obj):
+        return f"{obj.total_received_or_ordered} {obj.uom}"
+    received_qty_display.short_description = "Op. Bal / Ordered"
+
+    def dispatched_qty_display(self, obj):
+        return f"{obj.total_dispatched_qty} {obj.uom}"
+    dispatched_qty_display.short_description = "Dispatched"
+
+    def pending_qty_display(self, obj):
+        color = "#d9534f" if obj.pending_qty > 0 else "#28a745"
+        return format_html('<strong style="color:{}; white-space:nowrap;">{} {}</strong>', color, obj.pending_qty, obj.uom)
+    pending_qty_display.short_description = "Pending Qty"
+
+    def refs_display(self, obj):
+        refs = []
+        for ch in obj.challans.all().order_by('date', 'id'):
+            inv = ch.invoices.first()
+            if inv:
+                refs.append(f"{inv.invoice_number}/CH{ch.challan_number}")
+            else:
+                refs.append(f"CH{ch.challan_number}")
+        return ", ".join(refs) if refs else "-"
+    refs_display.short_description = "Bill / Challan"
 
 # --- Invoice Configuration ---
 
 class InvoiceItemInline(admin.TabularInline):
     model = InvoiceItem
     extra = 1
+    fields = ('product', 'description', 'hsn_sac', 'unit', 'gst_rate', 'quantity', 'rate', 'amount', 'cgst', 'sgst', 'igst')
     readonly_fields = ('amount', 'cgst', 'sgst', 'igst')
 
 def export_invoices_detailed(modeladmin, request, queryset):
@@ -50,10 +209,10 @@ def export_invoices_detailed(modeladmin, request, queryset):
                 invoice.invoice_number,         # Invoice No
                 invoice.customer.name,          # Customer
                 invoice.customer.gstin,         # GSTIN
-                item.product.name,              # Product Name
-                item.product.hsn_code,          # HSN
-                item.quantity,                  # Qty
-                item.product.unit,              # Unit
+                item.description or (item.product.name if item.product else ''),  # Product / Description
+                item.hsn_sac or (item.product.hsn_code if item.product else ''),  # HSN/SAC
+                item.quantity,                                                    # Qty
+                item.unit or (item.product.unit if item.product else ''),         # Unit
                 item.rate,                      # Rate
                 item.amount,                    # Taxable Value
                 item.cgst,                      # CGST
@@ -83,7 +242,7 @@ class InvoiceAdmin(ImportExportModelAdmin):
     def get_fieldsets(self, request, obj=None):
         fieldsets = [
             ('Basic Info', {
-                'fields': ('customer', 'invoice_number', 'date', 'po_number', 'vehicle_number')
+                'fields': ('customer', 'party_unit', 'purchase_order', 'delivery_challan', 'invoice_number', 'date', 'po_number', 'vehicle_number')
             }),
             # NEW: Shipping Section with the checkbox description
             ('Shipping Details', {
@@ -205,49 +364,92 @@ class PaymentAdmin(ImportExportModelAdmin):
 class ChallanItemInline(admin.TabularInline):
     model = ChallanItem
     extra = 1
+    fields = ('item_type', 'product', 'description', 'quantity', 'remarks')
 
 @admin.register(DeliveryChallan)
 class DeliveryChallanAdmin(ImportExportModelAdmin):
-    list_display = ('challan_number', 'date', 'customer', 'vehicle_number', 'pdf_list_button')
-    search_fields = ('challan_number', 'customer__name', 'vehicle_number')
+    list_display = (
+        'ch_num_display', 'fy_display', 'formatted_date',
+        'customer_unit_display', 'purchase_order', 'total_qty_display', 'pdf_button'
+    )
+    list_filter = ('financial_year', 'date', 'customer')
+    search_fields = ('challan_number', 'po_number', 'customer__name', 'vehicle_number')
     inlines = [ChallanItemInline]
-    
-    # --- 1. Add "Print" Button to the Form ---
     readonly_fields = ('print_in_form',)
+    class Media:
+        js = ('admin/js/challan_po_autofill.js',)
 
-    def print_in_form(self, obj):
-        if obj and obj.pk:
-            url = reverse('challan_pdf', args=[obj.pk])
-            return format_html(
-                '<a href="{}" target="_blank" style="background-color:#417690; color:white; padding:8px 15px; border-radius:5px; text-decoration:none; font-weight:bold;">'
-                '🖨️ PRINT CHALLAN PDF</a>', url
-            )
-        return "Save this challan first to print."
-    print_in_form.short_description = "Actions"
-    print_in_form.allow_tags = True
-
-    # --- 2. Organize the Form Layout ---
     fieldsets = [
         ('Actions', {
-            'fields': ('print_in_form',)  # Put the button at the very top
+            'fields': ('print_in_form',)
         }),
         ('Challan Details', {
-            'fields': ('challan_number', 'date', 'customer', 'po_number', 'vehicle_number', 'job_work_nature')
+            'fields': (
+                'challan_number', 'date', 'customer', 'party_unit',
+                'purchase_order', 'po_number', 'vehicle_number', 'job_work_nature'
+            )
         }),
     ]
 
-    # --- 3. Button for the Dashboard List View ---
-    def pdf_list_button(self, obj):
-        return format_html('<a class="button" href="{}">Print</a>', reverse('challan_pdf', args=[obj.pk]))
-    pdf_list_button.short_description = 'Print'
-    pdf_list_button.allow_tags = True
-    list_display = ('challan_number', 'date', 'customer', 'vehicle_number', 'pdf_button')
-    search_fields = ('challan_number', 'customer__name', 'vehicle_number')
-    inlines = [ChallanItemInline]
-    
-    # Add the PRINT button
+    def print_in_form(self, obj):
+        if obj and obj.pk:
+            pdf_url = reverse('challan_pdf', args=[obj.pk])
+            existing_inv = obj.invoices.first()
+            if existing_inv:
+                inv_url = reverse('admin:erp_invoice_change', args=[existing_inv.pk])
+                inv_btn = format_html(
+                    '&nbsp;<a href="{}" style="background-color:#28a745; color:white; padding:8px 15px; border-radius:5px; text-decoration:none; font-weight:bold;">'
+                    'Open Invoice #{}</a>', inv_url, existing_inv.invoice_number
+                )
+            else:
+                inv_url = reverse('create_invoice_from_challan', args=[obj.pk])
+                inv_btn = format_html(
+                    '&nbsp;<a href="{}" style="background-color:#28a745; color:white; padding:8px 15px; border-radius:5px; text-decoration:none; font-weight:bold;">'
+                    '+ Create Invoice from Challan</a>', inv_url
+                )
+            return format_html(
+                '<a href="{}" target="_blank" style="background-color:#417690; color:white; padding:8px 15px; border-radius:5px; text-decoration:none; font-weight:bold;">'
+                'Print Challan PDF</a>{}', pdf_url, inv_btn
+            )
+        return "Save this challan first to print or create an invoice."
+    print_in_form.short_description = "Actions"
+
+    def ch_num_display(self, obj):
+        return obj.challan_number
+    ch_num_display.short_description = "Ch #"
+    ch_num_display.admin_order_field = 'challan_number'
+
+    def fy_display(self, obj):
+        if obj.financial_year and len(obj.financial_year) == 9:
+            fy = f"{obj.financial_year[2:4]}-{obj.financial_year[7:9]}"
+            return format_html('<span style="white-space: nowrap;">{}</span>', fy)
+        return obj.financial_year
+    fy_display.short_description = "FY"
+
+    def formatted_date(self, obj):
+        return format_html('<span style="white-space: nowrap;">{}</span>', obj.date.strftime('%d-%b-%y'))
+    formatted_date.short_description = "Date"
+    formatted_date.admin_order_field = 'date'
+
+    def customer_unit_display(self, obj):
+        if obj.party_unit:
+            return f"{obj.customer.name} ({obj.party_unit.unit_name})"
+        return obj.customer.name
+    customer_unit_display.short_description = "Customer / Unit"
+
+    def total_qty_display(self, obj):
+        return format_html('<span style="white-space: nowrap;">{} (Bill: {})</span>', obj.total_qty, obj.billable_qty)
+    total_qty_display.short_description = "Total Qty"
+
     def pdf_button(self, obj):
-        return format_html('<a class="button" href="{}">Print Challan</a>', reverse('challan_pdf', args=[obj.pk]))
+        pdf_url = reverse('challan_pdf', args=[obj.pk])
+        existing_inv = obj.invoices.first()
+        if existing_inv:
+            inv_url = reverse('admin:erp_invoice_change', args=[existing_inv.pk])
+            inv_html = format_html('<a class="button" href="{}" style="background-color:#17a2b8;">Inv #{}</a>', inv_url, existing_inv.invoice_number)
+        else:
+            inv_url = reverse('create_invoice_from_challan', args=[obj.pk])
+            inv_html = format_html('<a class="button" href="{}" style="background-color:#28a745;">+ Invoice</a>', inv_url)
+        return format_html('<span style="white-space: nowrap;"><a class="button" href="{}" target="_blank">PDF</a>&nbsp;{}</span>', pdf_url, inv_html)
     pdf_button.short_description = 'Actions'
-    pdf_button.allow_tags = True
 

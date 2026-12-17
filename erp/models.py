@@ -130,6 +130,8 @@ class PurchaseOrder(models.Model):
 
     def __str__(self):
         unit_label = f" ({self.party_unit.unit_name})" if self.party_unit else ""
+        if self.pk:
+            return f"PO {self.po_number} | {self.customer.name}{unit_label} [{self.get_po_type_display()}] | Pending: {self.pending_qty} {self.uom}"
         return f"PO {self.po_number} | {self.customer.name}{unit_label} [{self.get_po_type_display()}]"
 
 
@@ -149,6 +151,8 @@ class JobworkReceipt(models.Model):
     def save(self, *args, **kwargs):
         if not self.item_type and self.purchase_order.jobwork_item_type:
             self.item_type = self.purchase_order.jobwork_item_type
+        if self.purchase_order.uom:
+            self.uom = self.purchase_order.uom
         super().save(*args, **kwargs)
 
     def __str__(self):

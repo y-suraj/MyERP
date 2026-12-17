@@ -2,10 +2,13 @@ from django.shortcuts import redirect
 from django.contrib import messages
 from .models import Party, Product
 from django.shortcuts import render, get_object_or_404
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.template.loader import get_template
 from xhtml2pdf import pisa
-from .models import Invoice, DeliveryChallan
+from .models import Invoice, InvoiceItem, DeliveryChallan, PurchaseOrder
+from django.contrib.admin.views.decorators import staff_member_required
+from django.urls import reverse
+from .models import Invoice, InvoiceItem, DeliveryChallan
 import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from num2words import num2words
@@ -32,7 +35,7 @@ def generate_invoice_pdf(request, invoice_id):
     # 2. Render HTML
     # --- NEW: Get Tax Rate for display ---
     first_item = invoice.items.first()
-    tax_rate = first_item.product.gst_rate if first_item else 0
+    tax_rate = first_item.gst_rate if (first_item and first_item.gst_rate is not None) else (first_item.product.gst_rate if (first_item and first_item.product) else 0)
     cgst_rate = tax_rate / 2
     
     template_path = 'erp/invoice_pdf.html'
@@ -139,8 +142,8 @@ def generate_invoice_excel(request, invoice_id):
     row_num = 10
     for index, item in enumerate(invoice.items.all(), 1):
         ws.cell(row=row_num, column=1, value=index).border = thin_border
-        ws.cell(row=row_num, column=2, value=item.product.name).border = thin_border
-        ws.cell(row=row_num, column=3, value=item.product.hsn_code).border = thin_border
+        ws.cell(row=row_num, column=2, value=item.description or (item.product.name if item.product else '')).border = thin_border
+        ws.cell(row=row_num, column=3, value=item.hsn_sac or (item.product.hsn_code if item.product else '')).border = thin_border
         ws.cell(row=row_num, column=4, value=item.quantity).border = thin_border
         ws.cell(row=row_num, column=5, value=item.rate).border = thin_border
         ws.cell(row=row_num, column=6, value=item.amount).border = thin_border
@@ -247,7 +250,11 @@ def import_page(request):
 def generate_challan_pdf(request, challan_id):
     challan = get_object_or_404(DeliveryChallan, pk=challan_id)
     template_path = 'erp/challan_pdf.html'
-    context = {'challan': challan}
+    context = {
+        'challan': challan,
+        'billable_items': challan.items.filter(item_type='billable'),
+        'deduction_items': challan.items.filter(item_type='deduction'),
+    }
     
     response = HttpResponse(content_type='application/pdf')
     filename = f"DC-{challan.challan_number}.pdf"
@@ -260,4 +267,101 @@ def generate_challan_pdf(request, challan_id):
     if pisa_status.err:
         return HttpResponse(f'We had some errors <pre>{html}</pre>')
     return response
+
+# --- ONE-CLICK INVOICE FROM CHALLAN ---
+@staff_member_required
+def create_invoice_from_challan(request, challan_id):
+    challan = get_object_or_404(DeliveryChallan, pk=challan_id)
+
+    # If an invoice already exists for this challan, open it instead of duplicating
+    existing_invoice = challan.invoices.first()
+    if existing_invoice:
+        messages.info(request, f"Invoice #{existing_invoice.invoice_number} already exists for Challan {challan.challan_number}.")
+        return redirect(reverse('admin:erp_invoice_change', args=[existing_invoice.pk]))
+
+    billable_items = challan.items.filter(item_type='billable')
+    if not billable_items.exists():
+        messages.error(request, "No billable (Processed / Sale) items found on this challan.")
+        return redirect(reverse('admin:erp_deliverychallan_change', args=[challan.pk]))
+
+    # Match Challan No. if available in this FY; otherwise pick next numeric Invoice No.
+    fy = challan.financial_year
+    inv_no = challan.challan_number
+    if Invoice.objects.filter(invoice_number=inv_no, financial_year=fy).exists():
+        existing_nums = [
+            int(n) for n in Invoice.objects.filter(financial_year=fy).values_list('invoice_number', flat=True)
+            if str(n).isdigit()
+        ]
+        inv_no = str(max(existing_nums) + 1) if existing_nums else f"{challan.challan_number}-1"
+        messages.warning(
+            request,
+            f"Invoice #{challan.challan_number} already exists in FY {fy}. Assigned #{inv_no} instead—you can edit it below."
+        )
+
+    po = challan.purchase_order
+    invoice = Invoice.objects.create(
+        invoice_number=inv_no,
+        date=challan.date,
+        customer=challan.customer,
+        party_unit=challan.party_unit or (po.party_unit if po else None),
+        purchase_order=po,
+        delivery_challan=challan,
+        po_number=challan.po_number or (po.po_number if po else ''),
+        vehicle_number=challan.vehicle_number,
+    )
+
+    for ch_item in billable_items:
+        if po and po.po_type == 'jobwork':
+            desc = po.jobwork_description or ch_item.description
+            hsn_sac = po.jobwork_sac_code or '998852'
+            unit = po.uom or 'KGS'
+            rate = po.jobwork_rate
+            gst_rate = po.jobwork_gst_rate
+        elif po and po.po_type == 'sale':
+            po_line = po.po_items.filter(product=ch_item.product).first() if ch_item.product else po.po_items.first()
+            desc = (po_line.description if po_line else ch_item.description)
+            hsn_sac = (po_line.hsn_code if po_line else (ch_item.product.hsn_code if ch_item.product else ''))
+            unit = (po_line.unit if po_line else (ch_item.product.unit if ch_item.product else 'KGS'))
+            rate = (po_line.rate if po_line else 0)
+            gst_rate = (po_line.gst_rate if po_line else (ch_item.product.gst_rate if ch_item.product else 18))
+        else:
+            desc = ch_item.description
+            hsn_sac = ch_item.product.hsn_code if ch_item.product else ''
+            unit = ch_item.product.unit if ch_item.product else 'KGS'
+            rate = 0
+            gst_rate = ch_item.product.gst_rate if ch_item.product else 18
+
+        InvoiceItem.objects.create(
+            invoice=invoice,
+            product=ch_item.product,
+            description=desc,
+            hsn_sac=hsn_sac,
+            unit=unit,
+            gst_rate=gst_rate,
+            quantity=ch_item.quantity,
+            rate=rate,
+        )
+
+    # Recalculate Invoice totals
+    items = invoice.items.all()
+    invoice.total_amount = sum(i.amount for i in items)
+    invoice.cgst_total = sum(i.cgst for i in items)
+    invoice.sgst_total = sum(i.sgst for i in items)
+    invoice.igst_total = sum(i.igst for i in items)
+    invoice.grand_total = invoice.total_amount + invoice.cgst_total + invoice.sgst_total + invoice.igst_total
+    invoice.save()
+
+    messages.success(request, f"Invoice #{invoice.invoice_number} created from Challan {challan.challan_number}. Review and save/print.")
+    return redirect(reverse('admin:erp_invoice_change', args=[invoice.pk]))
+
+@staff_member_required
+def po_details_api(request, po_id):
+    po = get_object_or_404(PurchaseOrder, pk=po_id)
+    return JsonResponse({
+        'po_number': po.po_number,
+        'customer_id': po.customer_id,
+        'party_unit_id': po.party_unit_id or '',
+        'po_type': po.po_type,
+        'pending_qty': str(po.pending_qty),
+    })
 
