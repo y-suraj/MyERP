@@ -120,8 +120,8 @@ def generate_invoice_excel(request, invoice_id):
     # --- ADDRESS BLOCKS ---
     ws['A4'] = "BILL TO:"
     ws['A4'].font = bold_font
-    ws['B4'] = invoice.customer.name
-    ws['B5'] = invoice.customer.address
+    ws['B4'] = f"{invoice.customer.name} ({invoice.party_unit.unit_name})" if invoice.party_unit else invoice.customer.name
+    ws['B5'] = invoice.party_unit.address if invoice.party_unit else invoice.customer.address
     ws['B5'].alignment = Alignment(wrap_text=True)
     
     ws['A7'] = "GSTIN:"
@@ -357,11 +357,36 @@ def create_invoice_from_challan(request, challan_id):
 @staff_member_required
 def po_details_api(request, po_id):
     po = get_object_or_404(PurchaseOrder, pk=po_id)
+    product_id = ''
+    product_name = ''
+
+    if po.po_type == 'jobwork' and po.jobwork_description:
+        desc = po.jobwork_description.strip()[:100]
+        prod = Product.objects.filter(name__iexact=desc).first()
+        if not prod:
+            uom_upper = (po.uom or 'KGS').upper()
+            unit_val = 'KGS' if uom_upper in ('KG', 'KGS') else (uom_upper if uom_upper in ('NOS', 'MTR') else 'KGS')
+            prod = Product.objects.create(
+                name=desc,
+                unit=unit_val,
+                gst_rate=po.jobwork_gst_rate or 18,
+                hsn_code=(po.jobwork_sac_code or '998852')[:10],
+            )
+        product_id = prod.id
+        product_name = prod.name
+    elif po.po_type == 'sale':
+        first_item = po.po_items.first()
+        if first_item:
+            product_id = first_item.product_id
+            product_name = first_item.product.name
+
     return JsonResponse({
         'po_number': po.po_number,
         'customer_id': po.customer_id,
         'party_unit_id': po.party_unit_id or '',
         'po_type': po.po_type,
         'pending_qty': str(po.pending_qty),
+        'product_id': product_id,
+        'product_name': product_name,
     })
 

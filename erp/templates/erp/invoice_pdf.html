@@ -181,8 +181,6 @@
                 <strong>Invoice No:</strong> {{ invoice.invoice_number }}<br>
                 <strong>Date:</strong> {{ invoice.date|date:"d-M-Y" }}<br>
                 {% if invoice.po_number %}<strong>PO No:</strong> {{ invoice.po_number }}<br>{% endif %}
-                {% if invoice.delivery_challan %}<strong>Challan No:</strong> {{ invoice.delivery_challan.challan_number
-                }} ({{ invoice.delivery_challan.date|date:"d-M-Y" }})<br>{% endif %}
                 {% if invoice.vehicle_number %}<strong>Vehicle:</strong> {{ invoice.vehicle_number|upper }}
                 <br>{% endif %}
             </td>
@@ -193,10 +191,17 @@
         <tr>
             <td width="50%" style="border: 1px solid #000;">
                 <strong>BILL TO:</strong><br>
+                {% if invoice.party_unit %}
+                <strong>{{ invoice.customer.name }} ({{ invoice.party_unit.unit_name }})</strong><br>
+                {{ invoice.party_unit.address|linebreaksbr }}<br>
+                <strong>GSTIN:</strong> {{ invoice.customer.gstin }}<br>
+                <strong>State:</strong> {{ invoice.party_unit.effective_state }}
+                {% else %}
                 <strong>{{ invoice.customer.name }}</strong><br>
                 {{ invoice.customer.address|linebreaksbr }}<br>
                 <strong>GSTIN:</strong> {{ invoice.customer.gstin }}<br>
                 <strong>State:</strong> {{ invoice.customer.get_state_display }}
+                {% endif %}
             </td>
             <td width="50%" style="border: 1px solid #000;">
                 <strong>SHIP TO:</strong><br>
@@ -205,6 +210,11 @@
                 {{ invoice.shipping_address|linebreaksbr }}<br>
                 <strong>GSTIN:</strong> {{ invoice.shipping_gstin }}<br>
                 <strong>State:</strong> {{ invoice.shipping_state }}
+                {% elif invoice.party_unit %}
+                <strong>{{ invoice.customer.name }} ({{ invoice.party_unit.unit_name }})</strong><br>
+                {{ invoice.party_unit.address|linebreaksbr }}<br>
+                <strong>GSTIN:</strong> {{ invoice.customer.gstin }}<br>
+                <strong>State:</strong> {{ invoice.party_unit.effective_state }}
                 {% else %}
                 <strong>{{ invoice.customer.name }}</strong><br>
                 {{ invoice.customer.address|linebreaksbr }}<br>
@@ -232,7 +242,12 @@
             {% for item in invoice.items.all %}
             <tr>
                 <td class="col-center">{{ forloop.counter }}</td>
-                <td>{{ item.description|default:item.product.name|linebreaksbr }}</td>
+                <td>
+                    {{ item.description|default:item.product.name|linebreaksbr }}
+                    {% if invoice.po_number %}
+                    <br><i>(PO No.: {{ invoice.po_number }})</i>
+                    {% endif %}
+                </td>
                 <td class="col-center">{{ item.hsn_sac|default:item.product.hsn_code }}</td>
                 <td class="col-center">{{ item.gst_rate|default:item.product.gst_rate }}%</td>
                 <td class="col-center">{{ item.quantity|floatformat:"-2" }}</td>

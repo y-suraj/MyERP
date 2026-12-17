@@ -128,6 +128,20 @@ class PurchaseOrder(models.Model):
     def pending_qty(self):
         return self.total_received_or_ordered - self.total_dispatched_qty
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.po_type == 'jobwork' and self.jobwork_description:
+            desc = self.jobwork_description.strip()[:100]
+            if not Product.objects.filter(name__iexact=desc).exists():
+                uom_upper = (self.uom or 'KGS').upper()
+                unit_val = 'KGS' if uom_upper in ('KG', 'KGS') else (uom_upper if uom_upper in ('NOS', 'MTR') else 'KGS')
+                Product.objects.create(
+                    name=desc,
+                    unit=unit_val,
+                    gst_rate=self.jobwork_gst_rate or Decimal('18.00'),
+                    hsn_code=(self.jobwork_sac_code or '998852')[:10],
+                )
+
     def __str__(self):
         unit_label = f" ({self.party_unit.unit_name})" if self.party_unit else ""
         if self.pk:
@@ -149,11 +163,14 @@ class JobworkReceipt(models.Model):
         ordering = ['receipt_date', 'id']
 
     def save(self, *args, **kwargs):
-        if not self.item_type and self.purchase_order.jobwork_item_type:
-            self.item_type = self.purchase_order.jobwork_item_type
-        if self.purchase_order.uom:
-            self.uom = self.purchase_order.uom
-        super().save(*args, **kwargs)
+            if self.purchase_order_id:
+                if not self.pk:
+                    self.receipt_date = self.purchase_order.date
+                if not self.item_type and self.purchase_order.jobwork_item_type:
+                    self.item_type = self.purchase_order.jobwork_item_type
+                if self.purchase_order.uom:
+                    self.uom = self.purchase_order.uom
+            super().save(*args, **kwargs)
 
     def __str__(self):
         return f"PO {self.purchase_order.po_number} | {self.receipt_date} | {self.received_qty} {self.uom}"
@@ -245,11 +262,7 @@ class Invoice(models.Model):
         self.financial_year = get_indian_financial_year(self.date)
         if self.purchase_order and not self.po_number:
             self.po_number = self.purchase_order.po_number
-        if self.party_unit and not self.shipping_address:
-            self.shipping_name = f"{self.customer.name} ({self.party_unit.unit_name})"
-            self.shipping_address = self.party_unit.address
-            self.shipping_state = self.party_unit.effective_state
-            self.shipping_gstin = self.customer.gstin
+        
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -406,7 +419,7 @@ class ChallanItem(models.Model):
     challan = models.ForeignKey(DeliveryChallan, on_delete=models.CASCADE, related_name='items')
     item_type = models.CharField(max_length=15, choices=ITEM_TYPES, default='billable', verbose_name="Row Type")
     product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True)
-    description = models.TextField(verbose_name="Particulars")
+    description = models.TextField(blank=True, verbose_name="Particulars")
     quantity = models.DecimalField(max_digits=10, decimal_places=2)
     remarks = models.CharField(max_length=100, blank=True)
 
