@@ -190,8 +190,12 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
 class InvoiceItemInline(admin.TabularInline):
     model = InvoiceItem
     extra = 1
-    fields = ('product', 'description', 'hsn_sac', 'unit', 'gst_rate', 'quantity', 'rate', 'amount', 'cgst', 'sgst', 'igst')
     readonly_fields = ('amount', 'cgst', 'sgst', 'igst')
+
+    def get_fields(self, request, obj=None):
+        if obj and (obj.purchase_order or obj.delivery_challan):
+            return ('product', 'description', 'hsn_sac', 'unit', 'gst_rate', 'quantity', 'rate', 'amount', 'cgst', 'sgst', 'igst')
+        return ('product', 'quantity', 'rate', 'amount', 'cgst', 'sgst', 'igst')
 
 def export_invoices_detailed(modeladmin, request, queryset):
     # 1. Setup Excel

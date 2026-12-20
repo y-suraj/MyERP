@@ -288,6 +288,7 @@ class InvoiceItem(models.Model):
         if self.product:
             if not self.description:
                 self.description = self.product.name
+                self.unit = self.product.unit
             if not self.hsn_sac:
                 self.hsn_sac = self.product.hsn_code
             if not self.unit:
