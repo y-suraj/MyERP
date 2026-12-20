@@ -1,4 +1,16 @@
 (function () {
+    function setSelectValue(field, val, label) {
+        if (!field || !val) return;
+        var valStr = String(val);
+        if (!field.querySelector('option[value="' + valStr + '"]')) {
+            field.add(new Option(label || valStr, valStr, true, true));
+        }
+        field.value = valStr;
+        if (window.django && window.django.jQuery) {
+            window.django.jQuery(field).trigger('change');
+        }
+    }
+
     function autofillFromPO(poId) {
         if (!poId) return;
 
@@ -15,22 +27,15 @@
                     document.getElementById('id_items-0-product') ||
                     document.querySelector('select[name$="-0-product"]');
 
-                if (poNumField && data.po_number) {
-                    poNumField.value = data.po_number;
-                }
+                if (poNumField && data.po_number) poNumField.value = data.po_number;
                 if (customerField && data.customer_id) {
-                    customerField.value = String(data.customer_id);
+                    setSelectValue(customerField, data.customer_id, data.customer_name);
                 }
                 if (unitField) {
                     unitField.value = data.party_unit_id ? String(data.party_unit_id) : '';
                 }
                 if (productField && data.product_id) {
-                    var valStr = String(data.product_id);
-                    if (!productField.querySelector('option[value="' + valStr + '"]')) {
-                        var opt = new Option(data.product_name, valStr, true, true);
-                        productField.add(opt);
-                    }
-                    productField.value = valStr;
+                    setSelectValue(productField, data.product_id, data.product_name);
                 }
             })
             .catch(function (err) {

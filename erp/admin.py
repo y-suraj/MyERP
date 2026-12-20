@@ -21,7 +21,7 @@ from .models import (
 @admin.register(Product)
 class ProductAdmin(ImportExportModelAdmin):
     list_display = ('name', 'current_stock', 'unit', 'gst_rate')
-    search_fields = ('name',)
+    search_fields = ('name', 'hsn_code')
 
 class PartyUnitInline(admin.TabularInline):
     model = PartyUnit
@@ -191,6 +191,7 @@ class InvoiceItemInline(admin.TabularInline):
     model = InvoiceItem
     extra = 1
     readonly_fields = ('amount', 'cgst', 'sgst', 'igst')
+    autocomplete_fields = ['product']
 
     def get_fields(self, request, obj=None):
         if obj and (obj.purchase_order or obj.delivery_challan):
@@ -244,6 +245,7 @@ class InvoiceAdmin(ImportExportModelAdmin):
     list_filter = ('financial_year', 'date', 'customer')
     actions = [export_invoices_detailed]
     inlines = [InvoiceItemInline]
+    autocomplete_fields = ['customer', 'purchase_order']
 
     # --- 1. HIDE ZEROS LOGIC ---
     # REPLACE your old get_fieldsets with this new one:
@@ -376,6 +378,7 @@ class ChallanItemInline(admin.TabularInline):
     formfield_overrides = {
         models.TextField: {'widget': forms.Textarea(attrs={'rows': 2, 'cols': 35})},
     }
+    autocomplete_fields = ['product']
 
 @admin.register(DeliveryChallan)
 class DeliveryChallanAdmin(ImportExportModelAdmin):
@@ -389,6 +392,7 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
     formfield_overrides = {
         models.TextField: {'widget': forms.Textarea(attrs={'rows': 2, 'cols': 50})},
     }
+    autocomplete_fields = ['customer']
 
     fieldsets = [
         ('Actions', {

@@ -384,6 +384,7 @@ def po_details_api(request, po_id):
     return JsonResponse({
         'po_number': po.po_number,
         'customer_id': po.customer_id,
+        'customer_name': str(po.customer),
         'party_unit_id': po.party_unit_id or '',
         'po_type': po.po_type,
         'pending_qty': str(po.pending_qty),
