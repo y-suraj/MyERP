@@ -192,7 +192,8 @@
             <td width="50%" style="border: 1px solid #000;">
                 <strong>BILL TO:</strong><br>
                 {% if invoice.party_unit %}
-                <strong>{{ invoice.customer.name }} ({{ invoice.party_unit.unit_name }})</strong><br>
+                <strong>{{ invoice.customer.name }}</strong><br>
+                {{ invoice.party_unit.unit_name }}
                 {{ invoice.party_unit.address|linebreaksbr }}<br>
                 <strong>GSTIN:</strong> {{ invoice.customer.gstin }}<br>
                 <strong>State:</strong> {{ invoice.party_unit.effective_state }}
@@ -211,7 +212,8 @@
                 <strong>GSTIN:</strong> {{ invoice.shipping_gstin }}<br>
                 <strong>State:</strong> {{ invoice.shipping_state }}
                 {% elif invoice.party_unit %}
-                <strong>{{ invoice.customer.name }} ({{ invoice.party_unit.unit_name }})</strong><br>
+                <strong>{{ invoice.customer.name }}</strong><br>
+                {{ invoice.party_unit.unit_name }}
                 {{ invoice.party_unit.address|linebreaksbr }}<br>
                 <strong>GSTIN:</strong> {{ invoice.customer.gstin }}<br>
                 <strong>State:</strong> {{ invoice.party_unit.effective_state }}
