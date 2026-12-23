@@ -1,0 +1,30 @@
+{% extends "admin/change_list.html" %}
+
+{% block content_title %}
+{{ block.super }}
+{% if gst_stats %}
+<div
+    style="display:flex; flex-wrap:wrap; gap:12px; margin:10px 0 14px 0; padding:10px 14px; background:var(--darkened-bg); border:1px solid var(--border-color); border-radius:6px; align-items:center;">
+    <div style="font-weight:bold; font-size:13px; margin-right:8px;">
+        GST Summary ({{ gst_stats.month_label }}):
+    </div>
+    <div style="padding:4px 10px; border-left:3px solid #417690;">
+        <span style="font-size:11px; opacity:0.8;">Outward (Sales)</span><br>
+        <strong>Rs. {{ gst_stats.outward_gst|floatformat:2 }}</strong>
+    </div>
+    <div style="padding:4px 10px; border-left:3px solid #28a745;">
+        <span style="font-size:11px; opacity:0.8;">Inward (Purchase ITC)</span><br>
+        <strong>Rs. {{ gst_stats.inward_gst|floatformat:2 }}</strong>
+    </div>
+    <div
+        style="padding:4px 10px; border-left:3px solid {% if gst_stats.is_credit %}#28a745{% else %}#e74c3c{% endif %};">
+        <span style="font-size:11px; opacity:0.8;">
+            {% if gst_stats.is_credit %}Net ITC Credit{% else %}Payable GST{% endif %}
+        </span><br>
+        <strong style="color:{% if gst_stats.is_credit %}#28a745{% else %}#e74c3c{% endif %};">
+            Rs. {{ gst_stats.net_abs|floatformat:2 }}
+        </strong>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

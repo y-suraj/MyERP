@@ -1,3 +1,12 @@
+from decimal import Decimal
+from django.db.models import Sum
+from django.utils import timezone
+from .models import (
+    Product, Party, PartyUnit, PurchaseOrder, JobworkReceipt, POItem,
+    Invoice, InvoiceItem, Production, ProductionInput,
+    DeliveryChallan, ChallanItem, PaymentReceived,
+    PurchaseInvoice, PurchaseItem
+)
 from django.core.exceptions import ValidationError
 import openpyxl
 from django.http import HttpResponse
@@ -11,11 +20,7 @@ from django.urls import reverse
 from django.shortcuts import redirect
 from django.http import HttpResponseRedirect
 from django.contrib import messages
-from .models import (
-    Product, Party, PartyUnit, PurchaseOrder, JobworkReceipt, POItem,
-    Invoice, InvoiceItem, Production, ProductionInput,
-    DeliveryChallan, ChallanItem, PaymentReceived
-)
+
 
 # --- Product & Party Admins ---
 @admin.register(Product)
@@ -240,6 +245,7 @@ export_invoices_detailed.short_description = "Export Detailed Report (Excel)"
 
 @admin.register(Invoice)
 class InvoiceAdmin(ImportExportModelAdmin):
+    change_list_template = "admin/erp/gst_changelist.html"
     list_display = ('inv_num_display', 'fy_display', 'formatted_date', 'customer', 'grand_total', 'pdf_button')
     search_fields = ('invoice_number', 'financial_year', 'customer__name', 'po_number')
     list_filter = ('financial_year', 'date', 'customer')
@@ -345,6 +351,11 @@ class InvoiceAdmin(ImportExportModelAdmin):
     inv_num_display.short_description = "Inv #"
     inv_num_display.admin_order_field = 'invoice_number'  # Keeps the column sortable
 
+    def changelist_view(self, request, extra_context=None):
+        extra_context = extra_context or {}
+        extra_context['gst_stats'] = get_current_month_gst_stats()
+        return super().changelist_view(request, extra_context=extra_context)
+
 # --- FACTORY / PRODUCTION CONFIGURATION ---
 
 class ProductionInputInline(admin.TabularInline):
@@ -410,17 +421,6 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
     class Media:
         js = ('admin/js/challan_po_autofill.js',)
 
-    fieldsets = [
-        ('Actions', {
-            'fields': ('print_in_form',)
-        }),
-        ('Challan Details', {
-            'fields': (
-                'challan_number', 'date', 'customer', 'party_unit',
-                'purchase_order', 'po_number', 'vehicle_number', 'job_work_nature'
-            )
-        }),
-    ]
 
     def print_in_form(self, obj):
         if obj and obj.pk:
@@ -484,3 +484,135 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
         return format_html('<span style="white-space: nowrap;"><a class="button" href="{}" target="_blank">PDF</a>&nbsp;{}</span>', pdf_url, inv_html)
     pdf_button.short_description = 'Actions'
 
+# --- CURRENT MONTH GST STATISTIC & PURCHASE INVOICES ---
+
+def get_current_month_gst_stats():
+    today = timezone.localdate()
+
+    sales_agg = Invoice.objects.filter(
+        date__year=today.year, date__month=today.month
+    ).aggregate(
+        cgst=Sum('cgst_total'), sgst=Sum('sgst_total'), igst=Sum('igst_total')
+    )
+    purchase_agg = PurchaseInvoice.objects.filter(
+        date__year=today.year, date__month=today.month
+    ).aggregate(
+        cgst=Sum('cgst_total'), sgst=Sum('sgst_total'), igst=Sum('igst_total')
+    )
+
+    out_cgst = sales_agg['cgst'] or Decimal('0.00')
+    out_sgst = sales_agg['sgst'] or Decimal('0.00')
+    out_igst = sales_agg['igst'] or Decimal('0.00')
+    outward_gst = out_cgst + out_sgst + out_igst
+
+    in_cgst = purchase_agg['cgst'] or Decimal('0.00')
+    in_sgst = purchase_agg['sgst'] or Decimal('0.00')
+    in_igst = purchase_agg['igst'] or Decimal('0.00')
+    inward_gst = in_cgst + in_sgst + in_igst
+
+    net_payable = outward_gst - inward_gst
+    return {
+        'month_label': today.strftime('%B %Y'),
+        'outward_gst': outward_gst,
+        'inward_gst': inward_gst,
+        'net_payable': net_payable,
+        'net_abs': abs(net_payable),
+        'is_credit': net_payable < 0,
+    }
+
+
+def export_purchase_register(modeladmin, request, queryset):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Purchase"
+    ws.append([
+        'Date', 'Bill From', 'Bill No.', 'Description of Product', 'HSN/SAC',
+        'Qty', 'Rate', 'Amount', 'CGST', 'SGST', 'IGST',
+        'Total GST', 'Total Amount', 'TCS %', 'TCS Amt', 'G Total'
+    ])
+
+    for bill in queryset.order_by('date', 'id'):
+        vendor_name = f"{bill.party_unit.unit_name} {bill.vendor.name}" if bill.party_unit else bill.vendor.name
+        for item in bill.items.all():
+            item_gst = item.cgst + item.sgst + item.igst
+            with_gst = item.amount + item_gst
+            tcs_amt = (with_gst * (bill.tcs_rate or Decimal('0.00'))) / Decimal('100')
+            ws.append([
+                bill.date.strftime('%d-%b-%y'),
+                vendor_name,
+                bill.invoice_number,
+                item.description or (item.product.name if item.product else ''),
+                item.hsn_code,
+                float(item.quantity),
+                float(item.rate),
+                float(item.amount),
+                float(item.cgst),
+                float(item.sgst),
+                float(item.igst),
+                float(item_gst),
+                float(with_gst),
+                float(bill.tcs_rate),
+                float(tcs_amt),
+                float(with_gst + tcs_amt),
+            ])
+
+    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename=Purchase_Register_{datetime.now().strftime("%Y-%m-%d")}.xlsx'
+    wb.save(response)
+    return response
+
+export_purchase_register.short_description = "Export Purchase Register (Excel)"
+
+
+class PurchaseItemInline(admin.TabularInline):
+    model = PurchaseItem
+    extra = 1
+    autocomplete_fields = ['product']
+    fields = ('product', 'description', 'hsn_code', 'quantity', 'rate', 'gst_rate', 'amount', 'cgst', 'sgst', 'igst')
+    readonly_fields = ('amount', 'cgst', 'sgst', 'igst')
+
+
+@admin.register(PurchaseInvoice)
+class PurchaseInvoiceAdmin(ImportExportModelAdmin):
+    change_list_template = "admin/erp/gst_changelist.html"
+    list_display = (
+        'formatted_date', 'vendor_display', 'invoice_number',
+        'taxable_total', 'gst_total', 'tcs_amount', 'grand_total'
+    )
+    list_filter = ('financial_year', 'date', 'vendor')
+    search_fields = ('invoice_number', 'vendor__name', 'items__description')
+    autocomplete_fields = ['vendor']
+    inlines = [PurchaseItemInline]
+    actions = [export_purchase_register]
+    readonly_fields = ('taxable_total', 'cgst_total', 'sgst_total', 'igst_total', 'gst_total', 'tcs_amount', 'grand_total')
+
+    fieldsets = [
+        ('Bill Details', {
+            'fields': ('date', 'vendor', 'party_unit', 'invoice_number', 'tcs_rate', 'remarks')
+        }),
+        ('Totals (Auto-Calculated on Save)', {
+            'fields': ('taxable_total', 'cgst_total', 'sgst_total', 'igst_total', 'gst_total', 'tcs_amount', 'grand_total')
+        }),
+    ]
+
+    def formatted_date(self, obj):
+        return format_html('<span style="white-space: nowrap;">{}</span>', obj.date.strftime('%d-%b-%y'))
+    formatted_date.short_description = "Date"
+    formatted_date.admin_order_field = 'date'
+
+    def vendor_display(self, obj):
+        if obj.party_unit:
+            return f"{obj.vendor.name} ({obj.party_unit.unit_name})"
+        return obj.vendor.name
+    vendor_display.short_description = "Bill From"
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        for item in form.instance.items.all():
+            item.save()
+        form.instance.recalculate_totals()
+
+    def changelist_view(self, request, extra_context=None):
+        extra_context = extra_context or {}
+        extra_context['gst_stats'] = get_current_month_gst_stats()
+        return super().changelist_view(request, extra_context=extra_context)

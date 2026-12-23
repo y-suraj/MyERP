@@ -7,7 +7,6 @@ from django.utils import timezone
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
 
-
 def get_indian_financial_year(date_obj):
     if not date_obj:
         return ""
@@ -432,3 +431,100 @@ class PaymentReceived(models.Model):
     reference_number = models.CharField(max_length=50, blank=True)
     remarks = models.TextField(blank=True)
     
+class PurchaseInvoice(models.Model):
+    date = models.DateField(default=timezone.now)
+    financial_year = models.CharField(max_length=9, blank=True, editable=False)
+    vendor = models.ForeignKey(Party, on_delete=models.CASCADE, verbose_name="Bill From")
+    party_unit = models.ForeignKey(PartyUnit, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Vendor Unit")
+    invoice_number = models.CharField(max_length=50, blank=True, verbose_name="Vendor Bill No.")
+    tcs_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0, verbose_name="TCS %", help_text="e.g., 1 for 1% TCS on scrap")
+
+    taxable_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    sgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    igst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    gst_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    tcs_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    remarks = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def save(self, *args, **kwargs):
+        self.financial_year = get_indian_financial_year(self.date)
+        super().save(*args, **kwargs)
+
+    def recalculate_totals(self):
+        items = self.items.all()
+        taxable = sum((i.amount for i in items), Decimal('0.00'))
+        cgst = sum((i.cgst for i in items), Decimal('0.00'))
+        sgst = sum((i.sgst for i in items), Decimal('0.00'))
+        igst = sum((i.igst for i in items), Decimal('0.00'))
+        gst = cgst + sgst + igst
+        with_gst = taxable + gst
+        tcs = (with_gst * (self.tcs_rate or Decimal('0.00'))) / Decimal('100')
+        grand = with_gst + tcs
+
+        PurchaseInvoice.objects.filter(pk=self.pk).update(
+            taxable_total=taxable,
+            cgst_total=cgst,
+            sgst_total=sgst,
+            igst_total=igst,
+            gst_total=gst,
+            tcs_amount=tcs,
+            grand_total=grand,
+        )
+
+    def __str__(self):
+        bill_ref = f" #{self.invoice_number}" if self.invoice_number else ""
+        return f"{self.date.strftime('%d-%b-%y')} - {self.vendor.name}{bill_ref}"
+
+
+class PurchaseItem(models.Model):
+    purchase_invoice = models.ForeignKey(PurchaseInvoice, on_delete=models.CASCADE, related_name='items')
+    product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True, help_text="Optional — leave blank for one-off bills")
+    description = models.CharField(max_length=255, blank=True, verbose_name="Description of Product")
+    hsn_code = models.CharField(max_length=15, blank=True, verbose_name="HSN/SAC")
+    quantity = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Qty")
+    rate = models.DecimalField(max_digits=10, decimal_places=2)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name="GST %", help_text="18, 12, 5, or 0")
+
+    amount = models.DecimalField(max_digits=12, decimal_places=2, editable=False, default=0)
+    cgst = models.DecimalField(max_digits=10, decimal_places=2, editable=False, default=0)
+    sgst = models.DecimalField(max_digits=10, decimal_places=2, editable=False, default=0)
+    igst = models.DecimalField(max_digits=10, decimal_places=2, editable=False, default=0)
+
+    def save(self, *args, **kwargs):
+        if self.product:
+            if not self.description:
+                self.description = self.product.name
+            if not self.hsn_code:
+                self.hsn_code = self.product.hsn_code
+            if self.gst_rate is None:
+                self.gst_rate = self.product.gst_rate
+
+        if self.gst_rate is None:
+            self.gst_rate = Decimal('18.00')
+
+        self.amount = self.quantity * self.rate
+        tax_amount = (self.amount * self.gst_rate) / Decimal('100')
+
+        vendor_state = (
+            self.purchase_invoice.party_unit.effective_state
+            if self.purchase_invoice.party_unit
+            else self.purchase_invoice.vendor.state
+        )
+        if vendor_state == 'Gujarat':
+            self.cgst = tax_amount / 2
+            self.sgst = tax_amount / 2
+            self.igst = Decimal('0.00')
+        else:
+            self.cgst = Decimal('0.00')
+            self.sgst = Decimal('0.00')
+            self.igst = tax_amount
+
+        super().save(*args, **kwargs)
+
