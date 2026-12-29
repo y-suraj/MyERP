@@ -10,11 +10,11 @@
     </div>
     <div style="padding:4px 10px; border-left:3px solid #417690;">
         <span style="font-size:11px; opacity:0.8;">Outward (Sales)</span><br>
-        <strong>Rs. {{ gst_stats.outward_gst|floatformat:2 }}</strong>
+        <strong>Rs. {{ gst_stats.outward_gst }}</strong>
     </div>
     <div style="padding:4px 10px; border-left:3px solid #28a745;">
         <span style="font-size:11px; opacity:0.8;">Inward (Purchase ITC)</span><br>
-        <strong>Rs. {{ gst_stats.inward_gst|floatformat:2 }}</strong>
+        <strong>Rs. {{ gst_stats.inward_gst }}</strong>
     </div>
     <div
         style="padding:4px 10px; border-left:3px solid {% if gst_stats.is_credit %}#28a745{% else %}#e74c3c{% endif %};">
@@ -22,7 +22,7 @@
             {% if gst_stats.is_credit %}Net ITC Credit{% else %}Payable GST{% endif %}
         </span><br>
         <strong style="color:{% if gst_stats.is_credit %}#28a745{% else %}#e74c3c{% endif %};">
-            Rs. {{ gst_stats.net_abs|floatformat:2 }}
+            Rs. {{ gst_stats.net_abs }}
         </strong>
     </div>
 </div>

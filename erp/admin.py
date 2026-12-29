@@ -21,6 +21,22 @@ from django.shortcuts import redirect
 from django.http import HttpResponseRedirect
 from django.contrib import messages
 
+class MonthYearFilter(admin.SimpleListFilter):
+    title = 'Month / Year'
+    parameter_name = 'month_year'
+
+    def lookups(self, request, model_admin):
+        dates = model_admin.model.objects.dates('date', 'month', order='DESC')
+        return [(d.strftime('%Y-%m'), d.strftime('%b %Y')) for d in dates]
+
+    def queryset(self, request, queryset):
+        if self.value():
+            try:
+                year, month = map(int, self.value().split('-'))
+                return queryset.filter(date__year=year, date__month=month)
+            except (ValueError, TypeError):
+                return queryset
+        return queryset
 
 # --- Product & Party Admins ---
 @admin.register(Product)
@@ -121,7 +137,7 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
         'item_display', 'received_qty_display', 'dispatched_qty_display',
         'pending_qty_display', 'refs_display'
     )
-    list_filter = ('po_type', 'customer', 'party_unit', 'date')
+    list_filter = ('po_type', MonthYearFilter, 'customer', 'party_unit', 'date')
     search_fields = ('po_number', 'customer__name', 'jobwork_item_type', 'jobwork_description')
     actions = [export_pending_po_stock]
     inlines = [JobworkReceiptInline, POItemInline]
@@ -248,7 +264,7 @@ class InvoiceAdmin(ImportExportModelAdmin):
     change_list_template = "admin/erp/gst_changelist.html"
     list_display = ('inv_num_display', 'fy_display', 'formatted_date', 'customer', 'grand_total', 'pdf_button')
     search_fields = ('invoice_number', 'financial_year', 'customer__name', 'po_number')
-    list_filter = ('financial_year', 'date', 'customer')
+    list_filter = ('financial_year', MonthYearFilter, 'date', 'customer')
     actions = [export_invoices_detailed]
     inlines = [InvoiceItemInline]
     autocomplete_fields = ['customer', 'purchase_order']
@@ -353,7 +369,7 @@ class InvoiceAdmin(ImportExportModelAdmin):
 
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
-        extra_context['gst_stats'] = get_current_month_gst_stats()
+        extra_context['gst_stats'] = get_current_month_gst_stats(request.GET.get('month_year'))
         return super().changelist_view(request, extra_context=extra_context)
 
 # --- FACTORY / PRODUCTION CONFIGURATION ---
@@ -397,7 +413,7 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
         'ch_num_display', 'fy_display', 'formatted_date',
         'customer_unit_display', 'purchase_order', 'total_qty_display', 'pdf_button'
     )
-    list_filter = ('financial_year', 'date', 'customer')
+    list_filter = ('financial_year', MonthYearFilter, 'date', 'customer')
     search_fields = ('challan_number', 'po_number', 'customer__name', 'vehicle_number')
     inlines = [ChallanItemInline]
     formfield_overrides = {
@@ -486,16 +502,38 @@ class DeliveryChallanAdmin(ImportExportModelAdmin):
 
 # --- CURRENT MONTH GST STATISTIC & PURCHASE INVOICES ---
 
-def get_current_month_gst_stats():
+def format_indian_currency(amount):
+    amount = amount or Decimal('0.00')
+    sign = '-' if amount < 0 else ''
+    int_part, dec_part = f"{abs(amount):.2f}".split('.')
+    if len(int_part) > 3:
+        last_three = int_part[-3:]
+        rest = int_part[:-3]
+        parts = []
+        while len(rest) > 2:
+            parts.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            parts.append(rest)
+        int_part = ','.join(reversed(parts)) + ',' + last_three
+    return f"{sign}{int_part}.{dec_part}"
+
+def get_current_month_gst_stats(month_year=None):
     today = timezone.localdate()
+    year, month = today.year, today.month
+    if month_year:
+        try:
+            year, month = map(int, month_year.split('-'))
+        except (ValueError, TypeError):
+            pass
 
     sales_agg = Invoice.objects.filter(
-        date__year=today.year, date__month=today.month
+        date__year=year, date__month=month
     ).aggregate(
         cgst=Sum('cgst_total'), sgst=Sum('sgst_total'), igst=Sum('igst_total')
     )
     purchase_agg = PurchaseInvoice.objects.filter(
-        date__year=today.year, date__month=today.month
+        date__year=year, date__month=month
     ).aggregate(
         cgst=Sum('cgst_total'), sgst=Sum('sgst_total'), igst=Sum('igst_total')
     )
@@ -512,7 +550,7 @@ def get_current_month_gst_stats():
 
     net_payable = outward_gst - inward_gst
     return {
-        'month_label': today.strftime('%B %Y'),
+        'month_label': datetime(year, month, 1).strftime('%B %Y'),
         'outward_gst': outward_gst,
         'inward_gst': inward_gst,
         'net_payable': net_payable,
@@ -579,7 +617,7 @@ class PurchaseInvoiceAdmin(ImportExportModelAdmin):
         'formatted_date', 'vendor_display', 'invoice_number',
         'taxable_total', 'gst_total', 'tcs_amount', 'grand_total'
     )
-    list_filter = ('financial_year', 'date', 'vendor')
+    list_filter = ('financial_year', MonthYearFilter, 'date', 'vendor')
     search_fields = ('invoice_number', 'vendor__name', 'items__description')
     autocomplete_fields = ['vendor']
     inlines = [PurchaseItemInline]
@@ -614,5 +652,5 @@ class PurchaseInvoiceAdmin(ImportExportModelAdmin):
 
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
-        extra_context['gst_stats'] = get_current_month_gst_stats()
+        extra_context['gst_stats'] = get_current_month_gst_stats(request.GET.get('month_year'))
         return super().changelist_view(request, extra_context=extra_context)
