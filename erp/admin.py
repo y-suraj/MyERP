@@ -551,10 +551,10 @@ def get_current_month_gst_stats(month_year=None):
     net_payable = outward_gst - inward_gst
     return {
         'month_label': datetime(year, month, 1).strftime('%B %Y'),
-        'outward_gst': outward_gst,
-        'inward_gst': inward_gst,
+        'outward_gst': format_indian_currency(outward_gst),
+        'inward_gst': format_indian_currency(inward_gst),
         'net_payable': net_payable,
-        'net_abs': abs(net_payable),
+        'net_abs': format_indian_currency(abs(net_payable)),
         'is_credit': net_payable < 0,
     }
 
