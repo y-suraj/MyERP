@@ -29,7 +29,8 @@ class Party(models.Model):
         ('Maharashtra', 'Maharashtra'), 
         ('Delhi', 'Delhi'),
         ('Rajasthan', 'Rajasthan'),
-        ('Madhya Pradesh', 'Madhya Pradesh')
+        ('Madhya Pradesh', 'Madhya Pradesh'),
+        ('Haryana', 'Haryana'),
     ]
 
     name = models.CharField(max_length=100)
