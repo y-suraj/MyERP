@@ -1,6 +1,6 @@
 from decimal import Decimal
 from django.db import models
-from django.db.models import UniqueConstraint, Sum
+from django.db.models import UniqueConstraint, Sum, Q
 from django.core.exceptions import ValidationError
 import datetime
 from django.utils import timezone
@@ -453,8 +453,31 @@ class PurchaseInvoice(models.Model):
 
     class Meta:
         ordering = ['-date', '-id']
+        constraints = [
+            UniqueConstraint(
+                fields=['vendor', 'invoice_number', 'financial_year'],
+                condition=~Q(invoice_number=''),
+                name='unique_purchase_invoice_per_vendor_fy'
+            )
+        ]
+
+    def clean(self):
+        if self.invoice_number:
+            self.invoice_number = self.invoice_number.strip()
+        if self.invoice_number and self.vendor_id:
+            temp_fy = get_indian_financial_year(self.date)
+            if PurchaseInvoice.objects.filter(
+                vendor=self.vendor,
+                invoice_number__iexact=self.invoice_number,
+                financial_year=temp_fy
+            ).exclude(pk=self.pk).exists():
+                raise ValidationError({
+                    'invoice_number': f"Bill No. '{self.invoice_number}' for {self.vendor.name} already exists in financial year {temp_fy}."
+                })
 
     def save(self, *args, **kwargs):
+        if self.invoice_number:
+            self.invoice_number = self.invoice_number.strip()
         self.financial_year = get_indian_financial_year(self.date)
         super().save(*args, **kwargs)
 
