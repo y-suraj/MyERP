@@ -75,7 +75,12 @@ def export_pending_po_stock(modeladmin, request, queryset):
         unit_str = f"{po.customer.name} ({po.party_unit.unit_name})" if po.party_unit else po.customer.name
 
         if po.po_type == 'jobwork':
-            item_label = po.jobwork_item_type or po.jobwork_description or '-'
+            receipt_items = list(dict.fromkeys(
+                r.item_type or r.output_description
+                for r in po.receipts.all()
+                if r.item_type or r.output_description
+            ))
+            item_label = ", ".join(receipt_items) if receipt_items else (po.jobwork_item_type or po.jobwork_description or '-')
         else:
             item_label = ", ".join(po.po_items.values_list('description', flat=True)) or '-'
 
@@ -120,8 +125,17 @@ export_pending_po_stock.short_description = "Export Pending PO Stock (Excel)"
 class JobworkReceiptInline(admin.StackedInline):
     model = JobworkReceipt
     extra = 1
-    fields = ('incoming_challan_number', 'work_order_number', 'received_qty', 'remarks')
-
+    fields = (
+        'incoming_challan_number',
+        'work_order_number',
+        'item_type',
+        'output_description',
+        'received_qty',
+        'sac_code',
+        'rate',
+        'gst_rate',
+        'remarks',
+    )
 
 class POItemInline(admin.TabularInline):
     model = POItem
@@ -149,11 +163,12 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
             ('PO Details', {
                 'fields': ('po_number', 'po_type', 'date', 'customer', 'party_unit', 'uom', 'remarks')
             }),
-            ('Jobwork Billing Details', {
-                'fields': ('jobwork_item_type', 'jobwork_description', 'jobwork_sac_code', 'jobwork_rate', 'jobwork_gst_rate'),
-                'classes': ('jobwork-only-fieldset',),
-            }),
         ]
+        if obj and (obj.jobwork_item_type or obj.jobwork_description or obj.jobwork_rate):
+            fieldsets.append(('Jobwork Billing Details (Legacy)', {
+                'fields': ('jobwork_item_type', 'jobwork_description', 'jobwork_sac_code', 'jobwork_rate', 'jobwork_gst_rate'),
+                'classes': ('jobwork-only-fieldset', 'collapse'),
+            }))
         if obj:
             fieldsets.append(('Stock Summary', {
                 'fields': ('received_qty_display', 'dispatched_qty_display', 'pending_qty_display')
@@ -178,6 +193,13 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
 
     def item_display(self, obj):
         if obj.po_type == 'jobwork':
+            items = list(dict.fromkeys(
+                r.item_type or r.output_description
+                for r in obj.receipts.all()
+                if r.item_type or r.output_description
+            ))
+            if items:
+                return ", ".join(items)
             return obj.jobwork_item_type or obj.jobwork_description or "-"
         return ", ".join(obj.po_items.values_list('description', flat=True)) or "-"
     item_display.short_description = "Item"

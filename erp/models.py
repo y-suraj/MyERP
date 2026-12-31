@@ -155,6 +155,13 @@ class JobworkReceipt(models.Model):
     incoming_challan_number = models.CharField(max_length=50, blank=True, verbose_name="Customer Challan No.")
     work_order_number = models.CharField(max_length=50, blank=True, verbose_name="Work Order No.")
     item_type = models.CharField(max_length=150, blank=True, verbose_name="Item Type", help_text="Leave blank to use PO Item Type")
+    output_description = models.CharField(
+        max_length=255, blank=True, verbose_name="Output / Invoice Description",
+        help_text="e.g., REPROCESS POLYPROPYLENE FOR FLEX SHEET (Leave blank to use PO default)"
+    )
+    sac_code = models.CharField(max_length=15, blank=True, verbose_name="SAC / HSN", help_text="Leave blank to use PO default")
+    rate = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Jobwork Rate", help_text="Leave blank to use PO default")
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name="GST %", help_text="Leave blank to use PO default")
     received_qty = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Received Qty (Op. Balance)")
     uom = models.CharField(max_length=10, default='KGS')
     remarks = models.CharField(max_length=150, blank=True)
@@ -162,15 +169,54 @@ class JobworkReceipt(models.Model):
     class Meta:
         ordering = ['receipt_date', 'id']
 
+    @property
+    def effective_output_description(self):
+        return (self.output_description or self.purchase_order.jobwork_description or '').strip()
+
+    @property
+    def effective_sac_code(self):
+        return (self.sac_code or self.purchase_order.jobwork_sac_code or '998852').strip()
+
+    @property
+    def effective_rate(self):
+        if self.rate is not None:
+            return self.rate
+        return self.purchase_order.jobwork_rate or Decimal('0.00')
+
+    @property
+    def effective_gst_rate(self):
+        if self.gst_rate is not None:
+            return self.gst_rate
+        return self.purchase_order.jobwork_gst_rate or Decimal('18.00')
+
     def save(self, *args, **kwargs):
-            if self.purchase_order_id:
-                if not self.pk:
-                    self.receipt_date = self.purchase_order.date
-                if not self.item_type and self.purchase_order.jobwork_item_type:
-                    self.item_type = self.purchase_order.jobwork_item_type
-                if self.purchase_order.uom:
-                    self.uom = self.purchase_order.uom
-            super().save(*args, **kwargs)
+        if self.purchase_order_id:
+            if not self.pk:
+                self.receipt_date = self.purchase_order.date
+            if not self.item_type and self.purchase_order.jobwork_item_type:
+                self.item_type = self.purchase_order.jobwork_item_type
+            if not self.output_description and self.purchase_order.jobwork_description:
+                self.output_description = self.purchase_order.jobwork_description
+            if not self.sac_code and self.purchase_order.jobwork_sac_code:
+                self.sac_code = self.purchase_order.jobwork_sac_code
+            if self.rate is None and self.purchase_order.jobwork_rate:
+                self.rate = self.purchase_order.jobwork_rate
+            if self.gst_rate is None and self.purchase_order.jobwork_gst_rate:
+                self.gst_rate = self.purchase_order.jobwork_gst_rate
+            if self.purchase_order.uom:
+                self.uom = self.purchase_order.uom
+        super().save(*args, **kwargs)
+
+        desc = (self.output_description or '').strip()[:100]
+        if desc and not Product.objects.filter(name__iexact=desc).exists():
+            uom_upper = (self.uom or 'KGS').upper()
+            unit_val = 'KGS' if uom_upper in ('KG', 'KGS') else (uom_upper if uom_upper in ('NOS', 'MTR') else 'KGS')
+            Product.objects.create(
+                name=desc,
+                unit=unit_val,
+                gst_rate=self.effective_gst_rate,
+                hsn_code=self.effective_sac_code[:10],
+            )
 
     def __str__(self):
         return f"PO {self.purchase_order.po_number} | {self.receipt_date} | {self.received_qty} {self.uom}"

@@ -312,11 +312,20 @@ def create_invoice_from_challan(request, challan_id):
 
     for ch_item in billable_items:
         if po and po.po_type == 'jobwork':
-            desc = po.jobwork_description or ch_item.description
-            hsn_sac = po.jobwork_sac_code or '998852'
-            unit = po.uom or 'KGS'
-            rate = po.jobwork_rate
-            gst_rate = po.jobwork_gst_rate
+            item_name = (ch_item.product.name if ch_item.product else ch_item.description or '').strip()
+            matched_receipt = po.receipts.filter(output_description__iexact=item_name).first()
+            if matched_receipt:
+                desc = matched_receipt.effective_output_description or item_name
+                hsn_sac = matched_receipt.effective_sac_code
+                unit = matched_receipt.uom or po.uom or 'KGS'
+                rate = matched_receipt.effective_rate
+                gst_rate = matched_receipt.effective_gst_rate
+            else:
+                desc = po.jobwork_description or ch_item.description
+                hsn_sac = po.jobwork_sac_code or '998852'
+                unit = po.uom or 'KGS'
+                rate = po.jobwork_rate
+                gst_rate = po.jobwork_gst_rate
         elif po and po.po_type == 'sale':
             po_line = po.po_items.filter(product=ch_item.product).first() if ch_item.product else po.po_items.first()
             desc = (po_line.description if po_line else ch_item.description)
@@ -361,7 +370,13 @@ def po_details_api(request, po_id):
     product_name = ''
 
     if po.po_type == 'jobwork':
-        desc = (po.jobwork_description or po.jobwork_item_type or '').strip()[:100]
+        first_receipt = po.receipts.first()
+        desc = (
+            po.jobwork_description
+            or (first_receipt.output_description if first_receipt else '')
+            or po.jobwork_item_type
+            or ''
+        ).strip()[:100]
         if desc:
             prod = Product.objects.filter(name__iexact=desc).first()
             if not prod:
