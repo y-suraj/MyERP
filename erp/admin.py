@@ -70,49 +70,119 @@ def export_pending_po_stock(modeladmin, request, queryset):
     ]
     ws.append(headers)
 
-    running_balance = 0.0
-    for idx, po in enumerate(queryset.order_by('date', 'id'), start=1):
-        unit_str = f"{po.customer.name} ({po.party_unit.unit_name})" if po.party_unit else po.customer.name
-
-        if po.po_type == 'jobwork':
-            receipt_items = list(dict.fromkeys(
-                r.item_type or r.output_description
-                for r in po.receipts.all()
-                if r.item_type or r.output_description
-            ))
-            item_label = ", ".join(receipt_items) if receipt_items else (po.jobwork_item_type or po.jobwork_description or '-')
-        else:
-            item_label = ", ".join(po.po_items.values_list('description', flat=True)) or '-'
-
-        op_balance = float(po.total_received_or_ordered)
-        dispatch_qty = float(po.total_dispatched_qty)
-        closing_stock = op_balance - dispatch_qty
-        running_balance += closing_stock
-
-        # Build "220/CH220 (07/12/26)" style reference string
+    def build_ref_str(challans):
         refs = []
-        for ch in po.challans.all().order_by('date', 'id'):
+        for ch in challans:
             inv = ch.invoices.first()
             if inv:
                 refs.append(f"{inv.invoice_number}/CH{ch.challan_number} ({inv.date.strftime('%d/%m/%y')})")
             else:
                 refs.append(f"CH{ch.challan_number} ({ch.date.strftime('%d/%m/%y')})")
-        ref_str = ", ".join(refs) if refs else "-"
+        return ", ".join(refs) if refs else "-"
 
-        ws.append([
-            idx,
-            unit_str,
-            po.get_po_type_display(),
-            item_label,
-            po.uom,
-            op_balance,
-            po.po_number,
-            po.date.strftime('%d-%b-%y') if po.date else '',
-            dispatch_qty,
-            closing_stock,
-            ref_str,
-            running_balance,
-        ])
+    running_balance = 0.0
+    sr_no = 0
+
+    for po in queryset.order_by('date', 'id'):
+        unit_str = f"{po.customer.name} ({po.party_unit.unit_name})" if po.party_unit else po.customer.name
+        po_challans = list(po.challans.all().order_by('date', 'id'))
+        rows_to_write = []
+
+        if po.po_type == 'jobwork':
+            receipts = list(po.receipts.all())
+            if receipts:
+                # Group receipts by item type so each distinct material gets its own row
+                grouped = {}
+                for r in receipts:
+                    label = (r.item_type or r.output_description or po.jobwork_item_type or po.jobwork_description or '-').strip()
+                    key = label.lower()
+                    if key not in grouped:
+                        grouped[key] = {
+                            'label': label,
+                            'uom': r.uom or po.uom,
+                            'date': r.receipt_date or po.date,
+                            'op_balance': 0.0,
+                            'match_names': set(),
+                        }
+                    grouped[key]['op_balance'] += float(r.received_qty or 0)
+                    if r.item_type:
+                        grouped[key]['match_names'].add(r.item_type.strip().lower())
+                    if r.output_description:
+                        grouped[key]['match_names'].add(r.output_description.strip().lower())
+
+                is_multi_item = len(grouped) > 1
+                for g in grouped.values():
+                    if not is_multi_item:
+                        dispatch_qty = float(po.total_dispatched_qty)
+                        matched_challans = po_challans
+                    else:
+                        dispatch_qty = 0.0
+                        matched_challans = []
+                        for ch in po_challans:
+                            billable = list(ch.items.filter(item_type='billable'))
+                            matched_items = [
+                                item for item in billable
+                                if (item.product and item.product.name.strip().lower() in g['match_names'])
+                                or (item.description and item.description.strip().lower() in g['match_names'])
+                            ]
+                            if matched_items:
+                                matched_challans.append(ch)
+                                if len(matched_items) == len(billable):
+                                    # Whole challan (including waste/process loss) belongs to this item
+                                    dispatch_qty += float(ch.total_qty)
+                                else:
+                                    dispatch_qty += sum(float(i.quantity) for i in matched_items)
+
+                    rows_to_write.append((
+                        g['label'], g['uom'], g['op_balance'], g['date'],
+                        dispatch_qty, build_ref_str(matched_challans)
+                    ))
+            else:
+                item_label = po.jobwork_item_type or po.jobwork_description or '-'
+                rows_to_write.append((
+                    item_label, po.uom, float(po.total_received_or_ordered), po.date,
+                    float(po.total_dispatched_qty), build_ref_str(po_challans)
+                ))
+        else:
+            po_items = list(po.po_items.all())
+            if po_items:
+                for pi in po_items:
+                    matched_challans = [
+                        ch for ch in po_challans
+                        if ch.items.filter(product=pi.product, item_type='billable').exists()
+                    ]
+                    rows_to_write.append((
+                        pi.description or pi.product.name,
+                        pi.unit or po.uom,
+                        float(pi.ordered_qty),
+                        po.date,
+                        float(pi.dispatched_qty),
+                        build_ref_str(matched_challans)
+                    ))
+            else:
+                rows_to_write.append((
+                    '-', po.uom, float(po.total_received_or_ordered), po.date,
+                    float(po.total_dispatched_qty), build_ref_str(po_challans)
+                ))
+
+        for item_label, uom, op_balance, row_date, dispatch_qty, ref_str in rows_to_write:
+            sr_no += 1
+            closing_stock = op_balance - dispatch_qty
+            running_balance += closing_stock
+            ws.append([
+                sr_no,
+                unit_str,
+                po.get_po_type_display(),
+                item_label,
+                uom,
+                op_balance,
+                po.po_number,
+                row_date.strftime('%d-%b-%y') if row_date else '',
+                dispatch_qty,
+                closing_stock,
+                ref_str,
+                running_balance,
+            ])
 
     response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = f'attachment; filename=Pending_PO_Stock_{datetime.now().strftime("%Y-%m-%d")}.xlsx'
@@ -155,6 +225,7 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
     search_fields = ('po_number', 'customer__name', 'jobwork_item_type', 'jobwork_description')
     actions = [export_pending_po_stock]
     inlines = [JobworkReceiptInline, POItemInline]
+    autocomplete_fields = ['customer']
     class Media:
         js = ('admin/js/po_type_toggle.js',)
 
