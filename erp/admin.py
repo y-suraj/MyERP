@@ -226,6 +226,7 @@ class PurchaseOrderAdmin(ImportExportModelAdmin):
     actions = [export_pending_po_stock]
     inlines = [JobworkReceiptInline, POItemInline]
     autocomplete_fields = ['customer']
+    ordering = ('-date', '-id')
     class Media:
         js = ('admin/js/po_type_toggle.js',)
 
