@@ -20,6 +20,8 @@ from django.urls import reverse
 from django.shortcuts import redirect
 from django.http import HttpResponseRedirect
 from django.contrib import messages
+import openpyxl
+from openpyxl.styles import Font, Alignment
 
 class MonthYearFilter(admin.SimpleListFilter):
     title = 'Month / Year'
@@ -353,13 +355,161 @@ def export_invoices_detailed(modeladmin, request, queryset):
 
 export_invoices_detailed.short_description = "Export Detailed Report (Excel)"
 
+def export_sale_report_format(modeladmin, request, queryset):
+    wb = openpyxl.Workbook()
+
+    font_regular = Font(name='Arial', size=10, bold=False)
+    font_bold = Font(name='Arial', size=10, bold=True)
+    align_left = Alignment(horizontal='left', vertical='bottom')
+    align_right = Alignment(horizontal='right', vertical='bottom')
+    align_general = Alignment(horizontal='general', vertical='bottom')
+
+    invoices = queryset.select_related('customer').prefetch_related('items__product').order_by('date', 'id')
+
+    # --- SHEET 1: Sale Report ---
+    ws1 = wb.active
+    ws1.title = "Sale Report"
+
+    now = timezone.localtime()
+    gen_str = f"Generated on {now.strftime('%b %d,%Y at %I:%M ')}{now.strftime('%p').lower()}"
+    c = ws1.cell(row=1, column=1, value=gen_str)
+    c.font = font_regular
+    c.alignment = align_general
+
+    # Row 3: UserName | All Users
+    for col_idx, val in enumerate(['UserName', 'All Users'], start=1):
+        cell = ws1.cell(row=3, column=col_idx, value=val)
+        cell.font = font_bold
+        cell.alignment = align_left
+
+    # Row 4: Headers
+    sale_headers = [
+        'Date', 'Party Name', "Party's GSTIN No.", 'Invoice No.',
+        'Transaction Type', 'Total Amount', 'Payment Type',
+        'Received Amount', 'Balance Amount', 'Description',
+        'Transport Name', 'Vehicle Number'
+    ]
+    for col_idx, header in enumerate(sale_headers, start=1):
+        cell = ws1.cell(row=4, column=col_idx, value=header)
+        cell.font = font_bold
+        cell.alignment = align_left
+
+    # Row 6+: Invoice rows (Row 5 left blank to match template)
+    row_num = 6
+    right_cols_s1 = {6, 8, 9}  # Total Amount, Received Amount, Balance Amount
+    for inv in invoices:
+        inv_no_val = int(inv.invoice_number) if str(inv.invoice_number).isdigit() else inv.invoice_number
+        grand_str = f"{inv.grand_total:.2f}"
+        row_values = [
+            inv.date.strftime('%d/%m/%Y') if inv.date else '',
+            inv.customer.name,
+            inv.customer.gstin or ' ',
+            inv_no_val,
+            'Sale',
+            grand_str,
+            '',
+            '0.00',
+            grand_str,
+            '',
+            'PRIVATE VEHICLE' if inv.vehicle_number else '',
+            (inv.vehicle_number or '').upper(),
+        ]
+        for col_idx, val in enumerate(row_values, start=1):
+            cell = ws1.cell(row=row_num, column=col_idx, value=val)
+            cell.font = font_regular
+            cell.alignment = align_right if col_idx in right_cols_s1 else align_general
+        row_num += 1
+
+    for col_idx in range(1, len(sale_headers) + 1):
+        ws1.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = 16
+
+    # --- SHEET 2: Sale Items ---
+    ws2 = wb.create_sheet(title="Sale Items")
+
+    # Row 1: Username | All Users
+    for col_idx, val in enumerate(['Username', 'All Users'], start=1):
+        cell = ws2.cell(row=1, column=col_idx, value=val)
+        cell.font = font_bold
+        cell.alignment = align_left
+
+    # Row 2: Headers
+    item_headers = [
+        'Date', 'Party Name', 'Invoice No.', 'Item Name', 'HSN/SAC',
+        'Quantity', 'Unit', 'Price/Unit', 'GST', 'Amount',
+        'SALES LEDGER', 'CGST', 'SGST', 'IGST'
+    ]
+    for col_idx, header in enumerate(item_headers, start=1):
+        cell = ws2.cell(row=2, column=col_idx, value=header)
+        cell.font = font_bold
+        cell.alignment = align_left
+
+    # Row 3+: Line items
+    row_num = 3
+    right_cols_s2 = {8, 9, 10, 12, 13, 14}  # Price/Unit, GST, Amount, CGST, SGST, IGST
+    for inv in invoices:
+        inv_no_val = int(inv.invoice_number) if str(inv.invoice_number).isdigit() else inv.invoice_number
+        date_str = inv.date.strftime('%d/%m/%Y') if inv.date else ''
+
+        for item in inv.items.all():
+            item_name = item.description or (item.product.name if item.product else '')
+            raw_hsn = (item.hsn_sac or (item.product.hsn_code if item.product else '')).strip()
+            hsn_val = int(raw_hsn) if raw_hsn.isdigit() else raw_hsn
+            unit_val = item.unit or (item.product.unit if item.product else '')
+
+            item_gst = (item.cgst or Decimal('0.00')) + (item.sgst or Decimal('0.00')) + (item.igst or Decimal('0.00'))
+            gst_pct = item.gst_rate if item.gst_rate is not None else (item.product.gst_rate if item.product else Decimal('0.00'))
+            line_total = (item.amount or Decimal('0.00')) + item_gst
+
+            row_values = [
+                date_str,
+                inv.customer.name,
+                inv_no_val,
+                item_name,
+                hsn_val,
+                f"{float(item.quantity):.1f}",
+                unit_val,
+                float(item.rate),
+                f"{item_gst:.2f}({float(gst_pct):.1f}%)",
+                f"{line_total:.2f}",
+                ' ',
+                f"{item.cgst:.2f}" if item.cgst else '',
+                f"{item.sgst:.2f}" if item.sgst else '',
+                f"{item.igst:.2f}" if item.igst else '',
+            ]
+            for col_idx, val in enumerate(row_values, start=1):
+                cell = ws2.cell(row=row_num, column=col_idx, value=val)
+                cell.font = font_regular
+                cell.alignment = align_right if col_idx in right_cols_s2 else align_general
+            row_num += 1
+
+    s2_widths = [17, 25, 17, 17, 17, 9, 5, 10, 17, 17, 17, 17, 17, 17]
+    for col_idx, width in enumerate(s2_widths, start=1):
+        ws2.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
+
+    # Filename using selected date range
+    dates = [d for d in invoices.values_list('date', flat=True) if d]
+    if dates:
+        start_str = min(dates).strftime('%d-%m-%Y')
+        end_str = max(dates).strftime('%d-%m-%Y')
+        filename = f"Sale_Report_{start_str}_to_{end_str}.xlsx"
+    else:
+        today_str = timezone.localdate().strftime('%d-%m-%Y')
+        filename = f"Sale_Report_{today_str}_to_{today_str}.xlsx"
+
+    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    wb.save(response)
+    return response
+
+export_sale_report_format.short_description = "Export Sale Report (2-Sheet Format)"
+
 @admin.register(Invoice)
 class InvoiceAdmin(ImportExportModelAdmin):
     change_list_template = "admin/erp/gst_changelist.html"
     list_display = ('inv_num_display', 'fy_display', 'formatted_date', 'customer', 'grand_total', 'pdf_button')
     search_fields = ('invoice_number', 'financial_year', 'customer__name', 'po_number')
     list_filter = ('financial_year', MonthYearFilter, 'date', 'customer')
-    actions = [export_invoices_detailed]
+    actions = [export_invoices_detailed, export_sale_report_format]
     inlines = [InvoiceItemInline]
     autocomplete_fields = ['customer', 'purchase_order']
 
